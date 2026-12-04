@@ -53,8 +53,7 @@ def index():
 def config_endpoint():
     """返回前端所需的配置（如当前绑定用户名）。"""
     return {"username": CAMSTAR_USERNAME, "agent_engine": AGENT_ENGINE, 'chat_charts': ENABLE_CHAT_CHARTS,
-            "operation_confirmation_enabled": ENABLE_OPERATION_CONFIRMATION,
-            "wip_assistant": AGENT_ENGINE == "langgraph"}
+            "operation_confirmation_enabled": ENABLE_OPERATION_CONFIRMATION}
 
 
 @router.get("/workflow/{username}/{session_id}")
