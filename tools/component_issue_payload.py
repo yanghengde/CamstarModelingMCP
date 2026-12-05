@@ -43,7 +43,7 @@ def reference(value, revisioned=False, parent=False):
     return out
 
 
-def _build_quantity_issue(requirement, qty, difference_reason=None, selection_only=False):
+def _build_quantity_issue(requirement, qty, difference_reason=None, selection_only=False, return_evidence=None):
     if requirement.get('status') != 'matched' or requirement.get('complete') is not True:
         raise ValueError('A complete matched requirement is required.')
     data = requirement['data']; row = data['IssueDetails']
@@ -51,13 +51,12 @@ def _build_quantity_issue(requirement, qty, difference_reason=None, selection_on
     if type(row.get('IssueControl')) is not int or row['IssueControl'] != 5:
         raise ValueError('Only quantity-only mode 5 is supported.')
     required = quantity(row.get('QtyRequired'))
-    issued = quantity(row.get('QtyIssued'))
+    from tools.component_return_balance import effective_issued
+    issued = effective_issued(row, return_evidence)
     pending = quantity(row.get('ActualQtyIssued'))
     remaining = quantity(row.get('NetQtyRequired'))
     if pending != 0 or issued > required or remaining != required-issued-pending:
         raise ValueError('Demand balance is inconsistent, contains pending actuals, or exceeds supported requirements.')
-    if row.get('RemovalHistoryDetails') != []:
-        raise ValueError('Issues require an explicitly empty removal history; return/netting rules are unsupported.')
     if requested <= 0 or requested > remaining:
         raise ValueError('Requested increment must be positive and must not exceed current net requirement.')
     if requested < required and difference_reason is None and not selection_only:
@@ -84,28 +83,34 @@ def _build_quantity_issue(requirement, qty, difference_reason=None, selection_on
     return result
 
 
-def build_quantity_issue(requirement, qty, difference_reason=None):
-    return _build_quantity_issue(requirement, qty, difference_reason)
+def build_quantity_issue(requirement, qty, difference_reason=None, return_evidence=None):
+    return _build_quantity_issue(requirement, qty, difference_reason, return_evidence=return_evidence)
 
 
-def reason_selection_body(requirement, qty):
+def reason_selection_body(requirement, qty, return_evidence=None):
     """Read-only selection context; no reason is guessed or selected here."""
     required = requirement['data']['IssueDetails']['QtyRequired']
     if not 0 < quantity(qty) < quantity(required):
         raise ValueError('Difference reason selection requires a positive increment smaller than the original requirement.')
-    return _build_quantity_issue(requirement, qty, selection_only=True)
+    return _build_quantity_issue(requirement, qty, selection_only=True, return_evidence=return_evidence)
 
 
 def quantity_context(snapshot):
     """Review-only original balance and incremental intent, never a server field."""
-    row = snapshot['constraints']; issued = quantity(row['QtyIssued'])
+    from tools.component_return_balance import effective_issued
+    row = snapshot['constraints']
+    issued = effective_issued(row, snapshot.get('return_evidence'))
     remaining = quantity(row['NetQtyRequired'])
     requested = quantity(snapshot['body']['serviceDetails'][0]['actualQtyIssued'])
-    return {'scope': 'incremental_issue' if issued > 0 else 'first_issue',
+    result = {'scope': 'post_return_issue' if snapshot.get('return_evidence') else 'incremental_issue' if issued > 0 else 'first_issue',
             'required': str(quantity(row['QtyRequired'])), 'cumulative_issued_before': str(issued),
             'net_required_before': str(remaining), 'quantity_this_request': str(requested),
             'projected_cumulative_issued': str(issued+requested), 'projected_net_required': str(remaining-requested),
             'note': '预测仅供审阅；实际提交及历史仍须由服务端校验，不把累计量写回请求。'}
+    if snapshot.get('return_evidence'):
+        result['gross_issued'] = snapshot['return_evidence']['gross_issued']
+        result['returned'] = snapshot['return_evidence']['returned']
+    return result
 
 
 def verify_quantity_echo(response, body):

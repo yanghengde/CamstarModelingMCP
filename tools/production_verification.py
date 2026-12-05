@@ -29,7 +29,7 @@ def validate_plan(row, signature):
     outcome = json.loads(row[3]) if row[3] else {}
     if outcome.get('submitted') is not True:
         raise ValueError('没有本机实际提交尝试的持久证据。')
-    if snap.get('service') not in ('Thruput', 'ContainerDefect', 'MoveIn', 'MoveStd'):
+    if snap.get('service') not in ('Thruput', 'ContainerDefect', 'MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
         raise ValueError('此原生服务的自动归因尚未核实；须人工核对最终事务。')
     return snap, outcome
 
@@ -65,6 +65,12 @@ async def history_receipt(snap):
     mid, txn, hid = h['HistoryMainlineId'], h['TxnId'], h['HistoryId']
     if any(r.get('TxnId') == txn for r in snap.get('history_baseline', [])):
         raise ValueError('匹配事务已存在于提交前基线中。')
+    if snap['service'] in ('Close', 'MoveNonStd'):
+        from tools.container_lifecycle import receipt
+        details = await receipt(snap, h)
+        return {'verified': True, 'source': 'MES committed native history and current state',
+                'header': h, 'details': details, 'snapshot_digest': p.digest(snap),
+                'receipt_marker': snap['receipt_marker']}
     if snap['service'] == 'Thruput':
         rows = await p.query_rows('SELECT TOP 3 ThruputHistoryId,HistoryMainlineId,HistoryId,TxnId,ContainerId,'
             f"OperationId,UOMId,Qty FROM ThruputHistory WHERE HistoryMainlineId='{mid}' ORDER BY ThruputHistoryId")
@@ -124,7 +130,7 @@ async def history_receipt(snap):
 
 @mcp.tool
 async def verify_production_transaction(plan_id: str, plan_digest: str) -> str:
-    """只读MES核实已尝试的Thruput/ContainerDefect/MoveIn/MoveStd，成功才保存本机history_committed终态并释放占用。
+    """只读核实已尝试的 Thruput、ContainerDefect、MoveIn、MoveStd、Close 或 MoveNonStd。成功才保存 history_committed 并解除占用。
     核对原计划唯一评论、事务主历史、明细因果键、数量/单位/原因及工序/步骤次数。
     证据缺失保持unknown，不发送生产写入、不重试、不把HTTP成功或当前相同数量当作本次成功。
     in_flight先核对本机执行是否结束；无唯一标记旧计划及组合服务沿用最终证据人工审计。

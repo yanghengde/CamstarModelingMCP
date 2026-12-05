@@ -25,6 +25,7 @@ PLAN_DB = Path(__file__).resolve().parents[1]/'data/component_issue_plans.sqlite
 CONTEXT_FIELDS = ('Container','Product','MfgOrder','Spec','Operation','Step','UOM',
                  'UOM2','Qty','Qty2','Status','InProcess','InRework','LastActivityDate','LastMoveDate','ContainerLevel')
 TRANSIENT_FIELDS = ('InstanceID', 'Parent', 'HistoryDetail', 'SmartBarcode', 'DisplayName')
+CORRECTION_SERVICES = {'ComponentRemove', 'ComponentReplace'}
 
 
 def digest(value):
@@ -64,6 +65,18 @@ def participants(snapshot):
     return identifiers
 
 
+def ensure_no_unresolved_material(container_id):
+    if not PLAN_DB.is_file():
+        return
+    with db_connect() as db:
+        rows = db.execute("SELECT payload FROM plans WHERE state IN ('in_flight','unknown')").fetchall()
+    for (raw,) in rows:
+        other = json.loads(raw)['snapshot']
+        if (other['environment'] == CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/')
+                and container_id.casefold() in participants(other)):
+            raise ValueError('此容器有未核实的物料事务，先核对原计划。')
+
+
 def bulk_requirement(snapshot):
     return {'complete': True, 'status': 'matched', 'data': {
         'ParentContainer': snapshot['context']['Container'],
@@ -82,6 +95,9 @@ def bulk_reconstructed(snapshot):
 
 
 def plan_quantities(snapshot):
+    if snapshot.get('service') in CORRECTION_SERVICES:
+        return {'scope': snapshot['arguments']['action'], 'quantity_this_request': snapshot['arguments']['qty'],
+                **snapshot['balance']}
     if issue_mode(snapshot) == 5:
         return quantity_context(snapshot)
     body, balance = bulk_reconstructed(snapshot)
@@ -137,11 +153,17 @@ async def preview(container_name, product_name, product_revision, qty, container
     spec = reference(current.get('Spec'), revisioned=True)
     reference(current.get('Operation')); reference(current.get('Step'))
     requirement = json.loads(await get_component_requirement(target['name'], product_name.strip(), target['instanceId']))
+    detail = requirement.get('data', {}).get('IssueDetails') or {}
+    return_evidence = None
+    if detail.get('RemovalHistoryDetails'):
+        from tools.component_return_balance import history_balance
+        return_evidence = await history_balance(requirement)
     reason = None
     if issue_difference_reason.strip():
         from tools.component_issue_reasons import selections, choose
-        reason = choose(await selections(requirement, qty), issue_difference_reason.strip())
-    body = build_quantity_issue(requirement, qty, reason)
+        options = await selections(requirement, qty, return_evidence) if return_evidence else await selections(requirement, qty)
+        reason = choose(options, issue_difference_reason.strip())
+    body = build_quantity_issue(requirement, qty, reason, return_evidence)
     line = body['serviceDetails'][0]
     if (body['container'] != target or line['product']['name'] != product_name.strip()
             or line['product']['revision'] != product_revision.strip()
@@ -159,6 +181,8 @@ async def preview(container_name, product_name, product_revision, qty, container
     if reason is not None:
         snapshot['difference_reason'] = reason
         snapshot['arguments']['issue_difference_reason'] = reason['Name']
+    if return_evidence is not None:
+        snapshot['return_evidence'] = return_evidence
     raw = await request('POST', '/api/ComponentIssue', base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
                         body=body, params=preview_params(body), response_formatter=raw_json)
     verify_quantity_echo(json.loads(raw.split('Response: ', 1)[-1]), body)
@@ -171,7 +195,19 @@ def checked(row, expected_digest, plan_id):
     payload = json.loads(row[1]); snap = payload['snapshot']; args = snap['arguments']
     if digest(snap) != expected_digest or snap['environment'] != CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/'):
         raise ValueError('存储计划摘要或环境不一致。')
+    if (payload.get('plan_id') != plan_id or not isinstance(plan_id, str) or not re.fullmatch('[0-9a-f]{32}', plan_id)
+            or payload.get('marker') != 'Codex issue '+plan_id or snap.get('marker') != payload['marker']):
+        raise ValueError('计划唯一审计标记不匹配。')
     target = reference(snap['context']['Container'])
+    if snap.get('service') in CORRECTION_SERVICES:
+        expected_action = 'remove' if snap['service'] == 'ComponentRemove' else 'replace'
+        if (args.get('action') != expected_action or args.get('container_instance_id') != target['instanceId']
+                or args.get('container_name') != target['name'] or snap['body'].get('container') != target
+                or len(snap['body'].get('serviceDetails', [])) != 1 or issue_mode(snap) != 5):
+            raise ValueError('物料退换计划身份或服务不匹配。')
+        return payload
+    if snap.get('service') is not None:
+        raise ValueError('计划包含未知的物料事务。')
     line = snap['body']['serviceDetails'][0]
     expected_args = {'container_name': target['name'], 'container_instance_id': target['instanceId'],
                      'product_name': line['product']['name'], 'product_revision': line['product']['revision'],
@@ -185,7 +221,7 @@ def checked(row, expected_digest, plan_id):
     else:
         rebuilt = build_quantity_issue({'complete': True, 'status': 'matched', 'data': {
             'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}},
-            line['actualQtyIssued'], snap.get('difference_reason'))
+            line['actualQtyIssued'], snap.get('difference_reason'), snap.get('return_evidence'))
         if rebuilt != snap['body']:
             raise ValueError('模式5存储请求超出既有仅数量契约。')
     if snap.get('difference_reason') is not None:
@@ -195,9 +231,6 @@ def checked(row, expected_digest, plan_id):
         expected_args['issue_difference_reason'] = reason['name']
     if args != expected_args or snap['body']['container'] != target:
         raise ValueError('重读参数与原投料请求不匹配。')
-    if (payload.get('plan_id') != plan_id or not isinstance(payload.get('plan_id'), str) or not re.fullmatch('[0-9a-f]{32}', payload['plan_id'])
-            or payload.get('marker') != 'Codex issue '+payload['plan_id'] or snap.get('marker') != payload['marker']):
-        raise ValueError('计划唯一审计标记不匹配。')
     return payload
 
 
@@ -207,19 +240,23 @@ def confirmation_summary(plan_id, plan_digest):
     payload = checked(row, plan_digest, plan_id)
     if row[2] != 'ready' or time.time()-row[3] > 3600:
         raise ValueError('计划已使用或过期。')
+    if payload['snapshot'].get('service') in CORRECTION_SERVICES:
+        snap = payload['snapshot']
+        return '确认原生物料退换。\n' + raw_json({'service': snap['service'], 'balance': plan_quantities(snap),
+            'request': {**snap['body'], 'comments': payload['marker']}})
     bulk = issue_mode(payload['snapshot']) == 2
     label = '确认模式2单次来源扣减投料：' if bulk else '确认单次仅数量投料：'
     limits = ('将扣减上述来源数量；执行中/未知结果同时占用源与目标。仅首次完整需求，无部分量/补投/第二数量。'
               if bulk else '不扣来源库存；本次数量不得超剩余需求，小于原需求量须明确差异原因。')
     return label+json.dumps({'quantity_context': plan_quantities(payload['snapshot']),
-        'request': {**payload['snapshot']['body'], 'comments': payload['marker']}}, ensure_ascii=False)+'\n'+limits+'不支持退料净额/替代料。结果不明不重试。'
+        'request': {**payload['snapshot']['body'], 'comments': payload['marker']}}, ensure_ascii=False)+'\n'+limits+'结果不明先核对原计划。'
 
 
 @mcp.tool
 async def prepare_component_issue(container_name: str, product_name: str, product_revision: str,
                                   qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)],
                                   container_instance_id: str | None = None, issue_difference_reason: str = '') -> str:
-    """准备模式5单次增量投料/补投计划，不执行事务；固定产品版本、本次数量为有限正数且不超净剩余，要求需求=累计已投+净剩余、待处理实际量及第二数量全0。本次数量小于原需求时须明确issue_difference_reason并重查选择值。确认展示累计量/净需求/本次量，绝不回填累计量；不支持退料净额/替代料/来源扣减。保存1小时单次计划，执行须确认。"""
+    """准备模式5单次增量投料或退料后补投计划。按固定产品版本核对净需求；有退料时核对该需求行原生历史。部分量须明确差异原因。"""
     try:
         snap = await asyncio.wait_for(preview(container_name, product_name, product_revision, qty, container_instance_id, issue_difference_reason), 90)
         identifier = uuid.uuid4().hex
@@ -278,7 +315,13 @@ async def issue_locked(plan_id, plan_digest):
     payload = checked(row, plan_digest, plan_id); snap = payload['snapshot']
     if row[2] != 'ready' or time.time()-row[3] > 3600:
         raise ValueError('计划已领取/使用或已过期，不允许再次提交。')
-    refreshed = await asyncio.wait_for((bulk_preview if issue_mode(snap) == 2 else preview)(**snap['arguments']), 90)
+    service = snap.get('service', 'ComponentIssue')
+    if service in CORRECTION_SERVICES:
+        from tools.component_corrections import correction_snapshot
+        builder = correction_snapshot
+    else:
+        builder = bulk_preview if issue_mode(snap) == 2 else preview
+    refreshed = await asyncio.wait_for(builder(**snap['arguments']), 90)
     refreshed['marker'] = snap['marker']
     if digest(refreshed) != plan_digest:
         raise ValueError('需求、工序、数量、单位或约束已变化，未提交。')
@@ -301,7 +344,7 @@ async def issue_locked(plan_id, plan_digest):
                'note': '只提交一次；服务完成消息/当前数量/相同历史不足以自动核实，未知结果保留容器占用。'}
     try:
         body = {**snap['body'], 'comments': payload['marker']}
-        outcome['response'] = await request('POST', '/api/ComponentIssue', base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
+        outcome['response'] = await request('POST', '/api/' + service, base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
             body=body, params={'execute': 'true', '$select': 'Container,CompletionMsg'}, response_formatter=raw_json)
         args = snap['arguments']
         outcome['requirement_after'] = json.loads(await asyncio.wait_for(get_component_requirement(
@@ -328,10 +371,17 @@ async def issue_locked(plan_id, plan_digest):
 
 @mcp.tool
 async def issue_components(plan_id: str, plan_digest: str) -> str:
-    """确认后单次执行已保存的模式2/5计划；模式2提交前重读源/目标/余额/需求及派生回显，同库原子占用双方，与模式5跨计划互斥。只提交一次，不重试或覆盖校验，结果先unknown；reconcile_component_issue核实对应四表链，或人工最终证据核实。其他模式不支持；直接MCP须同等确认。"""
+    """单次执行已保存的模式2/5投料、退料或替换计划。提交前重读余额和目标，参与容器共享占用；使用 reconcile_component_issue 核实原生历史。"""
     try:
         with attempt_lock(PLAN_DB, plan_id):
-            return await issue_locked(plan_id, plan_digest)
+            from tools import production_reporting as p
+            with db_connect() as db:
+                row = db.execute('SELECT digest,payload,state,created,outcome FROM plans WHERE id=?', (plan_id,)).fetchone()
+            keys = participants(checked(row, plan_digest, plan_id)['snapshot'])
+            with p.container_execution_locks(keys):
+                for cid in keys:
+                    p.ensure_no_unresolved_throughput(cid, services={'Close', 'MoveNonStd'})
+                return await issue_locked(plan_id, plan_digest)
     except (AttemptBusy, ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError) as error:
         return encode({'submitted': False, 'error': str(error) or '提交前核对超时。'})
 
@@ -392,7 +442,7 @@ async def resolve_component_issue_outcome(plan_id: str, plan_digest: str,
 
 @mcp.tool
 async def reconcile_component_issue(plan_id: str, plan_digest: str) -> str:
-    """核实unknown模式2/5计划的唯一标记及四表链。模式2另须匹配6939批量来源历史及原源/目标/数量。全部匹配才同事务审计保存verified_committed并解除本计划参与容器占用；缺失/重复/错误仍unknown，不推断失败，不写MES/重试，原计划不重用。"""
+    """按唯一标记核实投料、退料或替换的原生父子历史。全部匹配才保存已核实状态并解除占用。"""
     try:
         with attempt_lock(PLAN_DB, plan_id):
             with db_connect() as db:
@@ -401,7 +451,10 @@ async def reconcile_component_issue(plan_id: str, plan_digest: str) -> str:
                 attempt = db.execute('SELECT * FROM attempts WHERE plan_id=?', (plan_id,)).fetchone()
                 if row[2] != 'unknown' or not attempt:
                     raise ValueError('仅核实有受锁保护尝试记录的unknown计划；in_flight须先安全恢复。')
-            if issue_mode(payload['snapshot']) == 2:
+            if payload['snapshot'].get('service') in CORRECTION_SERVICES:
+                from tools.component_corrections import correction_receipt
+                evidence = await asyncio.wait_for(correction_receipt(payload), 60)
+            elif issue_mode(payload['snapshot']) == 2:
                 from tools.component_issue_bulk_receipts import planned_receipt
                 evidence = await asyncio.wait_for(planned_receipt(payload), 60)
             else:

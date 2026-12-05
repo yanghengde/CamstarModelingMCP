@@ -114,8 +114,9 @@ async def get_component_issue_history(container_name: str, container_instance_id
 
 @mcp.tool
 async def get_component_requirement(container_name: str, object_name: str,
-                                     container_instance_id: str | None = None) -> str:
-    """固定只读 ComponentIssueInquiry，parentContainer+objectName 匹配产品/替代产品/来源容器的需求。返回单条IssueDetails，不是完整BOM或消耗历史；不执行投料。"""
+                                     container_instance_id: str | None = None,
+                                     include_return_balance: bool = False) -> str:
+    """只读查询单条物料需求。include_return_balance 可按该需求行的原生发料和退料历史核对模式5净额及每笔可退余额。"""
     out = {'source': 'Query/ComponentIssueInquiry', 'complete': False, 'status': 'unknown',
            'note': '单条需求匹配，不是全部需求或本次实际消耗；QtyIssued 为累计量。'}
     if not container_name.strip() or not object_name.strip() or (container_instance_id is not None and not container_instance_id.strip()):
@@ -152,6 +153,12 @@ async def get_component_requirement(container_name: str, object_name: str,
                     and type(required) in (int,float) and math.isfinite(required) and required >= 0):
                 out['status'] = 'matched'
                 out['complete'] = not _has_next_link(data)
+                if include_return_balance and out['complete']:
+                    from tools.component_return_balance import history_balance
+                    try:
+                        out['return_balance'] = await history_balance(out)
+                    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                        out['return_balance'] = {'complete': False, 'error': str(exc)}
             else:
                 out['status'] = 'requirement_incomplete'
     except (ValueError, TypeError) as error:

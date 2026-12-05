@@ -14,6 +14,11 @@ from tools.process_context import ReadContext
 
 
 async def station_snapshot(args):
+    if args['action'] in ('close', 'nonstandard_move'):
+        from tools.container_lifecycle import snapshot
+        if args.get('path_name') or args.get('resource_name'):
+            raise ValueError('关闭和非标准移站使用独立参数。')
+        return await snapshot(args)
     status,cid=await p.container_state(args['container_name'],args.get('container_instance_id'))
     p.ensure_no_unresolved_throughput(cid);p.ensure_no_unresolved_quality(cid);p.ensure_no_unresolved_collection(cid)
     if status.get('Status')!=1 or type(status.get('InProcess')) is not bool:
@@ -93,19 +98,31 @@ async def station_snapshot(args):
 
 
 @mcp.tool
-async def prepare_production_station_transition(container_name: str, action: Literal['enter','exit','complete'],
+async def prepare_production_station_transition(container_name: str, action: Literal['enter','exit','complete','close','nonstandard_move'],
         container_instance_id: str | None=None, path_name: str | None=None,
-        resource_name: str | None=None, comments: str='') -> str:
+        resource_name: str | None=None, comments: str='', target_workflow_name: str | None=None,
+        target_workflow_revision: str | None=None, target_step_name: str | None=None,
+        change_status_reason: str | None=None) -> str:
     """明确准备分步生产流程：enter原生MoveIn；exit/complete原生MoveStd，绝非MoveOut失败后的自动替代。
     exit须先全部独立吞吐已提交核实并明确真实路径；complete沿真实路径移入IsLastStep生产完成节点。
     不补报吞吐、不扣不良、不跳过原生采集/签名/培训/计时等校验，不直接修改工单状态或日期。
     失败立即停止该容器流程；每步独立提交而非跨步骤原子事务，未知先查原事务不重试。
+    close 使用独立 Close，原因可选。nonstandard_move 使用 MoveNonStd，须明确目标 Workflow、版本和步骤。
     """
     try:
-        if action not in ('enter','exit','complete'):raise ValueError('action须为enter/exit/complete。')
+        services = {'enter': 'MoveIn', 'exit': 'MoveStd', 'complete': 'MoveStd',
+                    'close': 'Close', 'nonstandard_move': 'MoveNonStd'}
+        if action not in services:
+            raise ValueError('未知容器流转动作。')
         args=dict(container_name=container_name,container_instance_id=container_instance_id,action=action,
             path_name=path_name,resource_name=resource_name,comments=comments,
-            service='MoveIn' if action=='enter' else 'MoveStd',_receipt_marker='MCP-PROD:'+uuid.uuid4().hex)
+            service=services[action],_receipt_marker='MCP-PROD:'+uuid.uuid4().hex)
+        extra = dict(target_workflow_name=target_workflow_name, target_workflow_revision=target_workflow_revision,
+                     target_step_name=target_step_name, change_status_reason=change_status_reason)
+        if action in ('close', 'nonstandard_move'):
+            args.update(extra)
+        elif any(value is not None for value in extra.values()):
+            raise ValueError('只在关闭或非标准移站时提供相应专用参数。')
         snap=await asyncio.wait_for(station_snapshot(args),60)
         args['container_instance_id']=snap['container_id']
         key,signature=uuid.uuid4().hex,p.digest(snap)
@@ -121,14 +138,14 @@ async def prepare_production_station_transition(container_name: str, action: Lit
 
 @mcp.tool
 async def execute_production_station_transition(plan_id: str, plan_digest: str) -> str:
-    """仅执行准备好的MoveIn/MoveStd生产步骤；执行前重核，单次POST，未知不重放。
+    """执行准备好的 MoveIn、MoveStd、Close 或 MoveNonStd 计划。执行前重核，单次提交。
     complete原生移入生产完成节点，由MES规则计算生产完成；不强制关闭容器或直接改工单状态/日期。
     """
     try:
         with p.db_connect() as db:
             row=db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?',(plan_id,)).fetchone()
         snap=p.checked_plan(row,plan_digest)['snapshot']
-        if snap['service'] not in ('MoveIn','MoveStd'):raise ValueError('须使用原生产进出站计划。')
+        if snap['service'] not in ('MoveIn','MoveStd','Close','MoveNonStd'):raise ValueError('须使用原容器流转计划。')
     except (ValueError,TypeError,KeyError) as exc:
         return raw_json({'submitted':False,'error':str(exc)})
     return await p.execute_container_throughput(plan_id,plan_digest)

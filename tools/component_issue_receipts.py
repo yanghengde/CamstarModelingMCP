@@ -34,7 +34,8 @@ async def receipt(payload):
     try:
         snap = payload['snapshot']; body = snap['body']; line = body['serviceDetails'][0]
         reconstructed = build_quantity_issue({'status': 'matched', 'complete': True, 'data': {
-            'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}}, snap['arguments']['qty'], snap.get('difference_reason'))
+            'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}}, snap['arguments']['qty'],
+            snap.get('difference_reason'), snap.get('return_evidence'))
         if reconstructed != body:
             raise ValueError('Stored request is outside the validated narrow mode-5 contract.')
         target = identifier(body['container']['instanceId'])

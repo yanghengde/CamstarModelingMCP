@@ -16,7 +16,7 @@ def movement_targets(name, args):
                 row=db.execute('SELECT digest,payload FROM plans WHERE id=?',(args.get('plan_id'),)).fetchone()
             if not row or row[0]!=args.get('plan_digest'):return set()
             snap=json.loads(row[1])['snapshot']
-            if p.digest(snap)!=row[0] or snap.get('service') not in ('MoveIn','MoveStd','MoveWithThruput'):return set()
+            if p.digest(snap)!=row[0] or snap.get('service') not in ('MoveIn','MoveStd','MoveWithThruput','MoveNonStd','Close'):return set()
             ref=snap['body']['container']
             return {p.identifier(snap['container_id']).casefold(),ref['name'].strip().casefold()}
         except (ValueError,TypeError,KeyError,AttributeError):

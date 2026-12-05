@@ -9,8 +9,8 @@ from core.http_client import request
 from config import CAMSTAR_SHOPFLOOR_BASE_URL
 
 
-async def selections(requirement, qty):
-    body = reason_selection_body(requirement, qty)
+async def selections(requirement, qty, return_evidence=None):
+    body = reason_selection_body(requirement, qty, return_evidence)
     raw = await request('POST', '/api/ComponentIssue/RequestSelectionValues', base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
                         body=body, params={'selectionValuesExpression': 'ServiceDetails.IssueDifferenceReason', '$top': 100, '$skip': 0},
                         response_formatter=raw_json, retry_read_only=True)
@@ -52,11 +52,15 @@ async def get_component_issue_difference_reasons(container_name: str, product_na
         if not all(isinstance(v, str) and v.strip() for v in (container_name, product_name, product_revision)):
             raise ValueError('Container and explicit product revision are required.')
         req = json.loads(await get_component_requirement(container_name, product_name, container_instance_id))
-        body = reason_selection_body(req, qty)
+        from tools.component_return_balance import history_balance
+        detail = req.get('data', {}).get('IssueDetails') or {}
+        evidence = await history_balance(req) if detail.get('RemovalHistoryDetails') else None
+        body = reason_selection_body(req, qty, evidence)
         product = body['serviceDetails'][0]['product']
         if product['name'] != product_name.strip() or product['revision'] != product_revision.strip():
             raise ValueError('Product revision mismatch or substitution is unsupported.')
         return encode({'complete': True, 'source': 'ComponentIssue/RequestSelectionValues',
-                       'reasons': await selections(req, qty), 'auto_selected': False, 'submitted': False})
+                       'reasons': await selections(req, qty, evidence) if evidence else await selections(req, qty),
+                       'auto_selected': False, 'submitted': False})
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         return encode({'complete': False, 'submitted': False, 'error': str(error)})

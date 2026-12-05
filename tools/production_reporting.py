@@ -3,6 +3,7 @@
 No inferred yield, labor units, order-status updates, or replay of uncertain writes.
 """
 import asyncio
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
@@ -118,15 +119,25 @@ def db_connect():
     return db
 
 
-def ensure_no_unresolved_throughput(cid):
+def ensure_no_unresolved_throughput(cid, services=None):
     """Legacy movement must not bypass an unresolved throughput attempt."""
     if not PLAN_DB.is_file():
         return
     with db_connect() as db:
         for payload, in db.execute("SELECT payload FROM plans WHERE state IN ('unknown','in_flight')"):
             snap = json.loads(payload)['snapshot']
-            if snap['environment'] == CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/') and snap['container_id'] == cid:
-                raise ValueError('此容器有未核实吞吐请求；不能通过普通移站绕过占用。')
+            if (snap['environment'] == CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/') and snap['container_id'] == cid
+                    and (services is None or snap.get('service') in services)):
+                raise ValueError('此容器有未核实的生产或流转请求，先核对原事务。')
+
+
+@contextmanager
+def container_execution_locks(container_ids):
+    """Serialize overlapping material and lifecycle submission claims on the same host."""
+    with ExitStack() as locks:
+        for cid in sorted({identifier(value).casefold() for value in container_ids}):
+            locks.enter_context(attempt_lock(PLAN_DB, 'material-lifecycle-' + cid))
+        yield
 
 
 def ensure_no_unresolved_collection(cid):
@@ -224,7 +235,7 @@ async def get_container_throughput_history(container_name: str, container_instan
 
 async def checked_snapshot(arguments):
     service = arguments['service']
-    if service in ('MoveIn', 'MoveStd'):
+    if service in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
         from tools.production_station import station_snapshot
         return await station_snapshot(arguments)
     if service == 'ContainerDefect':
@@ -350,7 +361,7 @@ def checked_plan(row, signature):
         raise ValueError('计划不存在、摘要不符、已使用或过期。')
     data = json.loads(row[1])
     snap = data['snapshot']
-    if snap.get('service') not in ('Thruput', 'MoveWithThruput', 'ContainerDefect', 'MoveIn', 'MoveStd'):
+    if snap.get('service') not in ('Thruput', 'MoveWithThruput', 'ContainerDefect', 'MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
         raise ValueError('计划不属于已核实的生产事务服务。')
     if (digest(snap) != signature or snap['environment'] != CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/')
             or snap['query_environment'] != CAMSTAR_QUERY_BASE_URL.rstrip('/')):
@@ -363,8 +374,8 @@ def confirmation_summary(plan_id, plan_digest):
         row = db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?', (plan_id,)).fetchone()
     try:
         snap = checked_plan(row, plan_digest)['snapshot']
-        if snap['service'] in ('MoveIn', 'MoveStd'):
-            return '生产进出站独立步骤（不是失败后的自动替代）：\n' + raw_json({
+        if snap['service'] in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
+            return '独立容器流转步骤，核对服务及目标。\n' + raw_json({
                 'service': snap['service'], 'action': snap['action'], 'request': snap['body']})
         if snap['service'] == 'ContainerDefect':
             return '登记不良并保留在制数量：\n' + raw_json({'request': snap['body'],
@@ -409,11 +420,13 @@ async def execute_container_throughput(plan_id: str, plan_digest: str) -> str:
     外部MCP调用方须实施等同授权；plan_id/摘要不是授权凭证。
     """
     try:
-        with attempt_lock(PLAN_DB, plan_id):
+        with attempt_lock(PLAN_DB, plan_id), ExitStack() as lifecycle_lock:
             with db_connect() as db:
                 row = db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?', (plan_id,)).fetchone()
             data = checked_plan(row, plan_digest)
             snap = data['snapshot']
+            if snap['service'] in ('Close', 'MoveNonStd'):
+                lifecycle_lock.enter_context(container_execution_locks([snap['container_id']]))
             current = await asyncio.wait_for(checked_snapshot(data['arguments']), timeout=60)
             if digest(current) != plan_digest:
                 raise ValueError('容器状态、配置、数量或历史发生变化，请重新准备。')
@@ -434,7 +447,7 @@ async def execute_container_throughput(plan_id: str, plan_digest: str) -> str:
                 outcome['response'] = await request('POST', '/api/' + snap['service'],
                     base_url=CAMSTAR_SHOPFLOOR_BASE_URL, body=snap['body'],
                     params={'execute': 'true'}, response_formatter=raw_json)
-                if snap['service'] in ('MoveIn', 'MoveStd'):
+                if snap['service'] in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
                     outcome['history_after'] = await query_rows('SELECT TOP 3 HistoryMainlineId,TxnId,TxnTypeName,'
                         'WorkflowStepId,StepPass,Comments FROM HistoryMainline '
                         f"WHERE ContainerId='{snap['container_id']}' ORDER BY HistoryMainlineId DESC")

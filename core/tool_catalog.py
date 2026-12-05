@@ -182,6 +182,7 @@ TOOL_POLICIES = {
     "get_component_issue_difference_reasons": ToolPolicy("material"),
     "reconcile_component_issue": ToolPolicy("material", "update", True, True),
     "prepare_component_issue": ToolPolicy("material"),
+    "prepare_component_correction": ToolPolicy("material"),
     "get_component_issue_plan": ToolPolicy("material"),
     "issue_components": ToolPolicy("material", "update", True, True),
     "recover_component_issue_attempt": ToolPolicy("material", "update", True, True),
