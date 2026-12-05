@@ -1,0 +1,209 @@
+"""Shared native Modeling maintenance routes with live contract validation."""
+from dataclasses import dataclass
+import json
+import re
+from typing import Literal
+
+from core.http_client import request
+from core.modeling_payload import normalize_modeling_payload
+from tools.modeling_details import raw_json
+from tools.process_context import ReadContext
+
+
+@dataclass(frozen=True)
+class MaintenanceService:
+    name: str
+    entity: str
+    result_prefix: str
+    revisioned: bool = False
+
+
+KeyFormat = Literal['path', 'odata']
+MaintenanceOperation = Literal['perform_event', 'advanced_event', 'selection_values', 'update']
+ROUTES = {
+    'perform_event': ('POST', '/PerformEvent'),
+    'advanced_event': ('POST', '/AdvancedPerformEvent'),
+    'selection_values': ('POST', '/RequestSelectionValues'),
+    'update': ('PUT', ''),
+}
+SECRET_FIELDS = {'password', 'passwd', 'passphrase', 'esignaturepassword', 'token', 'authorization', 'credential'}
+
+
+def _route(service, operation, instance_id, key_format):
+    method, suffix = ROUTES[operation]
+    key = ''
+    if instance_id is not None:
+        if not re.fullmatch(r'[0-9a-fA-F]{16}', instance_id):
+            raise ValueError('请使用实际的 16 位 InstanceID。')
+        key = '({key})' if key_format == 'odata' else '/{key}'
+    elif operation == 'update' or key_format == 'odata':
+        raise ValueError('该路由须提供 InstanceID。')
+    return method, f'/api/{service.name}' + key + suffix
+
+
+async def _contract(service, method, path):
+    raw = await request('GET', f'/swagger/{service.name}/swagger.json', response_formatter=raw_json)
+    try:
+        doc = json.loads(raw)
+        op = doc['paths'][path][method.lower()]
+        schemas = doc['components']['schemas']
+        schema = op['requestBody']['content']['application/json']['schema']
+        if '$ref' in schema:
+            ref = schema['$ref']
+            if not ref.startswith('#/components/schemas/'):
+                raise KeyError(ref)
+            schema = schemas[ref.rsplit('/', 1)[1]]
+        if schema.get('type') != 'object':
+            raise TypeError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError(f'现场 Swagger 无法确认 {method} {path} 的 JSON 契约。') from None
+    return op, schema, schemas
+
+
+def _check_credentials(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key.casefold() in SECRET_FIELDS:
+                raise ValueError('维护服务使用当前连接的 MES 身份，工具参数须省略口令和令牌。')
+            _check_credentials(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_credentials(child)
+
+
+def _event(name, parameters):
+    if not name or name != name.strip() or not name.strip():
+        raise ValueError('请提供明确的、已知的原生事件名。')
+    result = {'eventName': name}
+    if parameters is not None:
+        for parameter in parameters:
+            if not isinstance(parameter, dict):
+                raise ValueError('事件参数须为 name/value 对象。')
+            for key, value in parameter.items():
+                if key.casefold() == 'name' and isinstance(value, str) and value.strip().casefold() in SECRET_FIELDS:
+                    raise ValueError('事件参数须省略口令和令牌。')
+        result['parameters'] = parameters
+    return result
+
+
+def _check_target(body, target):
+    for context in (body, body.get('data'), body.get('beforeEventData'), body.get('afterEventData')):
+        if context is None:
+            continue
+        if any(key in context for key in ('user', 'employee', 'serverName', 'isRemoteService', 'liveRelayInfo')):
+            raise ValueError('维护服务身份和连接由当前会话确定。')
+        ref = context.get('objectToChange')
+        if target is None or ref is None:
+            continue
+        if ref.get('useROR') is True or any(
+            ref.get(key) is not None and ref[key] != target.get(field)
+            for key, field in (('name', 'Name'), ('revision', 'Revision'), ('instanceId', 'InstanceID'))
+        ):
+            raise ValueError('请求体 ObjectToChange 与路径指定的目标不一致。')
+
+
+def _error(error):
+    return raw_json({'submission_state': 'not_submitted', 'error': str(error)})
+
+
+async def invoke(service, operation, payload, instance_id=None, expected_name=None, expected_revision=None,
+                 key_format='path', selection_values_expression=None):
+    try:
+        method, template = _route(service, operation, instance_id, key_format)
+        op, schema, schemas = await _contract(service, method, template)
+        body = None
+        if payload is not None:
+            _check_credentials(payload)
+            body = normalize_modeling_payload(
+                service.name, payload, schema, schemas, strict=True, allow_object_to_change=True,
+            )
+        target = None
+        if instance_id is not None:
+            if not expected_name or (service.revisioned and not expected_revision):
+                required = '当前名称和明确版本' if service.revisioned else '当前名称'
+                raise ValueError(f'按 ID 执行时须提供目标的{required}。')
+            ref = {'InstanceID': instance_id, 'Name': expected_name}
+            if service.revisioned:
+                ref['Revision'] = expected_revision
+            target = await ReadContext(1).resolve(service.entity, ref, revisioned=service.revisioned)
+        if body is not None:
+            _check_target(body, target)
+        params = None
+        if selection_values_expression is not None:
+            if not any(p.get('name') == 'selectionValuesExpression' and p.get('in') == 'query'
+                       for p in op.get('parameters', [])):
+                raise ValueError('现场契约未声明选择值表达式参数。')
+            params = {'selectionValuesExpression': selection_values_expression}
+        path = template
+        if instance_id is not None:
+            key = f"'{instance_id}'" if key_format == 'odata' else instance_id
+            path = template.replace('{key}', key)
+    except (ValueError, KeyError, TypeError) as exc:
+        return _error(exc)
+
+    response = await request(method, path, body=body, params=params, response_formatter=raw_json)
+    if operation == 'selection_values':
+        return response
+    result = {'route': path, f'{service.result_prefix}_instance_id': instance_id, 'mes_response': response}
+    if target is not None and not response.startswith(('❌', 'Error')):
+        try:
+            result[f'{service.result_prefix}_after'] = await ReadContext(1).resolve(
+                service.entity, {'InstanceID': instance_id}, revisioned=service.revisioned,
+            )
+        except ValueError as exc:
+            result['readback_error'] = str(exc)
+    return raw_json(result)
+
+
+async def get_contract(service, operation, keyed, key_format, schema_name):
+    try:
+        use_key = operation == 'update' or (keyed and operation != 'selection_values')
+        method, path = _route(service, operation, '0' * 16 if use_key else None, key_format)
+        op, schema, schemas = await _contract(service, method, path)
+        return raw_json({'method': method, 'path': path, 'parameters': op.get('parameters', []),
+                         'schema': schemas[schema_name] if schema_name else schema})
+    except (TypeError, KeyError, ValueError) as exc:
+        return _error(exc)
+
+
+async def update(service, instance_id, expected_name, fields, key_format, expected_revision=None):
+    if not fields:
+        return _error(f'请提供明确的 {service.name} 维护字段。')
+    return await invoke(service, 'update', fields, instance_id, expected_name, expected_revision, key_format)
+
+
+async def perform_event(service, event_name, parameters, fields, instance_id, expected_name, key_format,
+                        expected_revision=None):
+    try:
+        body = {'event': _event(event_name, parameters)}
+        if fields is not None:
+            if instance_id is None:
+                raise ValueError(f'{service.name} 集合 PerformEvent 契约仅接收 event。')
+            body['data'] = fields
+    except (ValueError, TypeError) as exc:
+        return _error(exc)
+    return await invoke(service, 'perform_event', body, instance_id, expected_name, expected_revision, key_format)
+
+
+async def advanced_event(service, first_event_name, first_parameters, second_event_name, second_parameters,
+                         before_event_data, after_event_data, instance_id, expected_name, key_format,
+                         expected_revision=None):
+    try:
+        if first_event_name is None and second_event_name is None:
+            raise ValueError('至少提供一个明确的原生事件名。')
+        body = {}
+        if first_event_name is not None:
+            body['firstEvent'] = _event(first_event_name, first_parameters)
+        elif first_parameters is not None:
+            raise ValueError('提供第一事件参数时须同时提供第一事件名称。')
+        if second_event_name is not None:
+            body['secondEvent'] = _event(second_event_name, second_parameters)
+        elif second_parameters is not None:
+            raise ValueError('提供第二事件参数时须同时提供第二事件名称。')
+        if before_event_data is not None:
+            body['beforeEventData'] = before_event_data
+        if after_event_data is not None:
+            body['afterEventData'] = after_event_data
+    except (ValueError, TypeError) as exc:
+        return _error(exc)
+    return await invoke(service, 'advanced_event', body, instance_id, expected_name, expected_revision, key_format)

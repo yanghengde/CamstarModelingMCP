@@ -103,6 +103,7 @@ from tools import quality_lot_scrap
 from tools import quality_inspection_event
 from tools import read_orchestration
 from tools import spec_context, spec_versions, spec_maintenance
+from tools import operation_maintenance
 
 
 def get_tool_func(name: str):
@@ -132,7 +133,7 @@ def get_tool_func(name: str):
     orchestration_tool = getattr(read_orchestration, name, None)
     if orchestration_tool is not None:
         return orchestration_tool
-    for module in (spec_context, spec_versions, spec_maintenance):
+    for module in (spec_context, spec_versions, spec_maintenance, operation_maintenance):
         func = getattr(module, name, None)
         if func is not None:
             return func

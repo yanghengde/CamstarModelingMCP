@@ -49,6 +49,12 @@ await get_spec(key=spec_instance_id)
 
 三个维护和事件入口在 Agent 中须确认。工具采用当前认证连接，提交一次并返回 MES 回执及带键调用的 Spec 回读结果。变更包、电子签名及各原生事件的效果需按现场事件定义和 MES 审计核实。
 
+## 原生 OperationMaint
+
+`get_operation_maintenance_contract` 读取部署的 Swagger，`request_operation_maintenance_selection_values` 查询维护表单选择值。维护和原生事件使用 `update_operation_maintenance`、`perform_operation_maintenance_event`、`perform_operation_maintenance_advanced_event`。
+
+带键调用使用工序的 InstanceID 和当前名称，可选普通路径或 OData 键。Agent 在提交维护和原生事件前要求确认。事件名和参数取自现场事件定义。带键调用返回 MES 回执和工序回读，变更包和电子签名的效果仍需现场验收。
+
 ## 验证边界
 
 本次现场证据：对 `SP-MOD-EOL-001` Rev A（`00071c8000000053`）发送 `PUT /api/Specs/00071c8000000053`，请求体仅 `{"allowReprocess":true}`，服务返回明确更新成功；随后 GET 回读仅 AllowReprocess 从 false 变为 true，其余返回字段保持一致。
