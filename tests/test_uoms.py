@@ -25,6 +25,23 @@ def mock(monkeypatch, responses):
     return request
 
 
+def test_unit_usage_reports_each_independent_source(monkeypatch):
+    from tools import production_reporting
+
+    mock(monkeypatch, [row()])
+    read = AsyncMock(side_effect=[
+        [{'ReferenceCount': 3}], ValueError('工单引用不可读'), [{'ReferenceCount': '0'}],
+    ])
+    monkeypatch.setattr(production_reporting, 'query_rows', read)
+    response = json.loads(asyncio.run(uoms.get_uom(ID, include_usage=True)))
+    usage = response['usage']
+    assert usage['counts'] == {'containers': 3, 'conversions': 0}
+    assert usage['errors'] == {'manufacturing_orders': '工单引用不可读'}
+    assert not usage['complete_for_checked_sources'] and not usage['covers_all_mes_references']
+    for call in read.await_args_list:
+        assert ID in call.args[0]
+
+
 def test_create_checks_name_and_verifies_fields(monkeypatch):
     request = mock(monkeypatch, [{'value': []}, '✅ POST succeeded', {'value': [row()]}, row()])
     result = json.loads(asyncio.run(uoms.create_uom('V', description='Voltage')))

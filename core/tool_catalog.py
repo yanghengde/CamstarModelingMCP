@@ -73,6 +73,7 @@ TOOL_POLICIES = {
     'prepare_container_throughput': ToolPolicy('container'),
     'get_container_throughput_plan': ToolPolicy('container'),
     'verify_production_transaction': ToolPolicy('container', 'update'),
+    'reconcile_transaction_batch': ToolPolicy('system', 'update', always_confirm=True),
     'prepare_production_station_transition': ToolPolicy('container'),
     'execute_production_station_transition': ToolPolicy('container', 'update', True, True),
     'execute_container_throughput': ToolPolicy('container', 'update', True, True),

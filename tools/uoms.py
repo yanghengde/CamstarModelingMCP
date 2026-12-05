@@ -133,12 +133,48 @@ async def list_uoms(name_contains: str = '', offset: int = 0, limit: int = 20) -
         return raw_json({'error': str(exc)})
 
 
+async def _uom_usage(instance_id):
+    from tools.production_reporting import query_rows
+
+    _key(instance_id)
+    sources = {
+        'containers': ('Container', 'UOMId', 'UOM2Id'),
+        'manufacturing_orders': ('MfgOrder', 'UOMId', 'UOM2Id'),
+        'conversions': ('isUOMConversion', 'FromUOMId', 'ToUOMId'),
+    }
+    counts = {}
+    errors = {}
+    for label, (table, primary, secondary) in sources.items():
+        try:
+            rows = await query_rows(
+                f"SELECT COUNT_BIG(*) AS ReferenceCount FROM {table} "
+                f"WHERE {primary}='{instance_id}' OR {secondary}='{instance_id}'"
+            )
+            value = rows[0].get('ReferenceCount') if len(rows) == 1 else None
+            if type(value) is int and value >= 0 or isinstance(value, str) and value.isascii() and value.isdecimal():
+                counts[label] = int(value)
+            else:
+                raise ValueError('MES 未返回可核实的引用计数。')
+        except ValueError as exc:
+            errors[label] = str(exc)
+    return {'counts': counts, 'errors': errors, 'complete_for_checked_sources': not errors,
+            'covers_all_mes_references': False}
+
+
 @mcp.tool
-async def get_uom(key: str) -> str:
-    """按单位名称或实际 InstanceID 查询一个 UOM，保留完整字段。"""
+async def get_uom(key: str, include_usage: bool = False) -> str:
+    """按单位名称或实际 InstanceID 查询 UOM。include_usage 可核对容器、工单及换算配置的直接引用。"""
     try:
         key = _name(key)
-        return await request('GET', '/api/UOMs/' + quote(key, safe=''), response_formatter=raw_json)
+        raw = await request('GET', '/api/UOMs/' + quote(key, safe=''), response_formatter=raw_json)
+        if not include_usage:
+            return raw
+        unit = _object(raw)
+        actual = unit.get('InstanceID')
+        _key(actual)
+        if key.casefold() not in (actual.casefold(), str(unit.get('Name', '')).casefold()):
+            raise ValueError('单位回读身份与查询不一致。')
+        return raw_json({'data': unit, 'usage': await _uom_usage(actual)})
     except ValueError as exc:
         return raw_json({'error': str(exc)})
 

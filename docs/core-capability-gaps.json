@@ -1,7 +1,7 @@
 {
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
-  "reviewed_registry_tool_count": 388,
+  "reviewed_registry_tool_count": 389,
   "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G16", "G18", "G20"],
   "modeling_overview": [
     {
@@ -172,7 +172,7 @@
       "status": "partial",
       "priority": "P1",
       "current": "支持模式5原生退料和替换。ComponentDistribute 已接入一源多目标只读预检，核对各目标需求与来源总量。",
-      "missing": "ComponentDistribute 执行和各目标原生历史归因未接入。带来源或替代料实际历史的退换料仍缺写入契约与验收。",
+      "missing": "ComponentDistribute 已确认有原生目标明细契约，正式执行和逐目标历史归因仍未接入。带来源或替代料实际历史的退换料仍缺写入契约与验收。",
       "contracts": [
         "Shopfloor/ComponentRemove",
         "Shopfloor/ComponentReplace",
@@ -248,7 +248,7 @@
       "status": "partial",
       "priority": "P2",
       "current": "设备维护状态可读。支持已激活且无检查表、采集、签名或文档要求的保养完成计划。维修工单资料、模型、阶段及原因码已接入 Modeling 目录维护。",
-      "missing": "保养请求和现场维修开单、派工、计时、完工尚未接入。保养完成计划待现场写入验收，JobControls 受 MES 查询与权限错误阻塞。",
+      "missing": "已确认现场维修开单、派工、计时和完工的 Shopfloor 契约，仍需核实状态迁移和历史回执。保养请求未接入，保养完成待写入验收，JobControls 受 MES 查询与权限错误阻塞。",
       "contracts": [
         "Modeling/MaintenanceReqs",
         "Shopfloor/CompleteMaintenance",
@@ -538,8 +538,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "UOM已有列表、详情、新建、修改、按身份删除和按明确方向查询原生换算配置。",
-      "missing": "换算表现场无记录，因子计算、舍入语义和配置写入待核实。跨资料引用影响检查仍缺，删除待现场验收。",
+      "current": "UOM已有列表、详情、新建、修改、按身份删除和按明确方向查询原生换算配置。详情可检查容器、工单和换算表中的直接引用。",
+      "missing": "换算表现场无记录，因子计算、舍入语义和配置写入待核实。其他对象的引用及删除仍待现场验收。",
       "contracts": [
         "Modeling/UOMs",
         "Modeling/HoldReasons",
@@ -565,14 +565,15 @@
       ],
       "status": "validation_pending",
       "priority": "P1",
-      "current": "已有多类不可变计划、单次提交、历史证据查询和人工最终核对。",
-      "missing": "多类写入尚待非空现场验收，unknown不能仅凭同值回读认领成功；尚无统一自动对账解锁。",
+      "current": "可用 reconcile_transaction_batch 批量核对生产、物料、采集、资源、BOM 和采集定义的原计划，每份计划沿用各自的原生证据规则。",
+      "missing": "其他事务仍沿用各自的对账或人工终结入口。多类写入尚待非空现场验收。证据不足的 unknown 计划继续保留占用。",
       "contracts": [
         "Shopfloor/CollectData",
         "Shopfloor/ComponentIssue",
         "Shopfloor/ExecuteMfgOrdertask"
       ],
       "code": [
+        "tools/production_verification.py",
         "tools/collection_reconciliation.py",
         "tools/component_issue_receipts.py",
         "tools/mfgorder_task_plans.py"

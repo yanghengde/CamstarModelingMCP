@@ -14,40 +14,41 @@ from tools.tool_discovery import get_capabilities
 from tools import order_progress as progress
 from core.inference_metrics import InferenceMetrics
 
-QUESTION = '你具备哪些能力？请根据实际能力目录简要介绍，并说明尚不支持的内容。'
+QUESTION = '你具备哪些能力？请根据实际能力目录简要介绍。'
 
 
-def test_welcome_capabilities_button_uses_current_gap_overview():
+def test_welcome_capabilities_button_shows_business_overview():
     workspace = Path(__file__).resolve().parents[1] / 'static/workspace.js'
     script = workspace.read_text(encoding='utf-8')
     question = re.search(r"closest\('\[data-capabilities\]'\)[^\n]+\n\s+send\('([^']+)'\)", script)[1]
     raw = asyncio.run(get_capabilities())
     reply = capabilities.render_capability_overview(question, raw)
-    assert reply and '| 优先级 | 核心能力 | 当前状态 | 尚缺范围 |' in reply
-    assert f"当前进程注册了 {json.loads(raw)['registered_tool_count']} 个 MCP 工具。" in reply
-    assert reply.index('## 已接入的 Modeling 建模能力') < reply.index('## 尚不支持')
-    assert '9 个业务领域、58 类已接入的建模对象' in reply
-    assert '| 维修工单建模 |' in reply and '查看建模对象和现场限制' in reply
-    assert '`JobControls`' in reply and '2424886' in reply and '13369354' in reply
-    recent = reply.split('## 最近复核', 1)[1].split('## 尚不支持', 1)[0]
-    assert '模式1支持首次完整单件序列投料' in recent and 'StopTimer' in recent
-    assert '| P2 | 标签打印与补打 | 受限封装，现场写入待验收 |' in reply
-    assert '固定版本标签与指定队列' in reply
+    assert reply and reply.startswith('# 系统能力')
+    assert '| 业务场景 | 可以做什么 |' in reply
+    assert '查询工单进度' in reply and '查看可维护的配置' in reply and '维修工单建模' in reply
+    assert 'MES 权限、现场配置和对象状态' in reply
+    assert all(text not in reply for text in (
+        '优先级', '尚缺范围', '当前进程注册', '最近复核', '2424886', '13369354', 'JobControls', 'P1', 'P2',
+    ))
 
 
-def test_generic_capability_reply_preserves_every_group_and_gap_boundary():
+def test_generic_capability_reply_uses_active_tools_and_keeps_gaps_available():
     raw = asyncio.run(get_capabilities())
     data = json.loads(raw)
     reply = capabilities.render_capability_overview(QUESTION, raw)
     assert reply and '<details>' in reply
+    assert all(f'| {title} |' in reply for title, _ in capabilities.BUSINESS_CAPABILITIES)
+    assert capabilities.render_capability_overview('请详细介绍质量能力和参数', raw) is None
+    gap_question = '请列出能力清单中尚未完成的项目'
+    assert capabilities.needs_capability_refresh([{'role': 'user', 'content': gap_question}])
+    assert capabilities.render_capability_overview(gap_question, raw) is None
+    assert '独立工单下发' in capabilities.capability_context(raw)
+    assert '独立工单下发' not in reply
     for group in data['groups']:
-        if group['tools']:
-            assert group['label'].replace('&', '&amp;') in reply
-    for gap in data['capability_gaps']['items']:
-        assert gap['title'] in reply
-        assert capabilities.render_capability_overview('请详细介绍质量能力和参数', raw) is None
-    assert '真实Batch' in reply and 'unknown' in reply
-    assert '注册' not in reply or '验收' in reply
+        for tool in group['tools']:
+            if tool['name'] == 'get_mfgorder_production_summary':
+                tool['status'] = 'disabled'
+    assert '查询工单进度' not in capabilities.render_capability_overview(QUESTION, json.dumps(data))
     assert capabilities.render_capability_overview(QUESTION, '{"error":"unavailable"}') is None
     assert capabilities.render_capability_overview('你具备哪些能力？只列设备资源', raw) is None
 

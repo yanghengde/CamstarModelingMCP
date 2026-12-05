@@ -228,6 +228,8 @@ def select_tools(all_tools: list[dict], messages: list[dict]) -> list[dict]:
                 pass
     # Small discovery set when intent is ambiguous; the model can expand it.
     base = {"get_capabilities", "load_tool_group", "get_mcp_server_status", "search_camstar_read_tools"}
+    if re.search(r'(?:统一|批量|跨业务).{0,15}(?:对账|核对|核实)|reconcile_transaction_batch', current, re.I):
+        base.add('reconcile_transaction_batch')
     if re.search(r'开工日期|开工时间|工单.{0,15}日期|首箱|批量查询|批量.{0,15}查|关联汇总|只读编排', context):
         base.update({'get_camstar_read_metadata', 'execute_camstar_read_plan', 'run_camstar_read_template'})
     if re.search(r"spc|控制图|判异", context, re.I) and re.search(r"历史|history|MES", context, re.I):

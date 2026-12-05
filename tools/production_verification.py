@@ -1,8 +1,13 @@
-"""Attribute a single attempted production write to its native committed history."""
+"""Attribute attempted MES writes to native transaction evidence."""
+import asyncio
 import json
 import re
+import sqlite3
 import time
 from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
 
 from tools import mcp
 from tools import production_reporting as p
@@ -167,3 +172,56 @@ async def verify_production_transaction(plan_id: str, plan_digest: str) -> str:
     except (ValueError,TypeError,KeyError,AttributeError,AttemptBusy) as exc:
         return raw_json({'plan_id':plan_id,'transaction_verified':False,'writes_executed':False,
             'replay_allowed':False,'error':str(exc)})
+
+
+class TransactionReceiptRequest(BaseModel):
+    kind: Literal['production', 'component_issue', 'collection_submission', 'resource', 'bom', 'collection_modeling']
+    plan_id: Annotated[str, Field(pattern=r'^[0-9a-f]{32}$')]
+    plan_digest: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
+
+
+@mcp.tool
+async def reconcile_transaction_batch(
+    plans: Annotated[list[TransactionReceiptRequest], Field(min_length=2, max_length=8)],
+) -> str:
+    """跨业务批量核对明确的原计划和摘要。沿用各领域验收规则，可更新本地审计和已核实状态，不发起 MES 写入。"""
+    from tools.bom_modeling import reconcile_bom_change
+    from tools.collection_modeling import reconcile_data_collection_change
+    from tools.collection_verification import verify_collection_submission
+    from tools.component_issue_plans import reconcile_component_issue
+    from tools.resource_execution import reconcile_resource_change
+
+    verifiers = {
+        'production': (verify_production_transaction, 'transaction_verified', 'history_committed'),
+        'component_issue': (reconcile_component_issue, 'verified_success', 'verified_committed'),
+        'collection_submission': (verify_collection_submission, 'verified_success', 'verified_success'),
+        'resource': (reconcile_resource_change, 'verified_success', 'verified_applied'),
+        'bom': (reconcile_bom_change, 'verified_success', 'verified_applied'),
+        'collection_modeling': (reconcile_data_collection_change, 'verified_success', 'verified_applied'),
+    }
+    try:
+        if not 2 <= len(plans) <= 8:
+            raise ValueError('请提供 2 到 8 个明确的原计划。')
+        plans = [TransactionReceiptRequest.model_validate(plan) for plan in plans]
+        if len({(plan.kind, plan.plan_id) for plan in plans}) != len(plans):
+            raise ValueError('同一个计划只能核对一次。')
+    except (ValueError, TypeError) as exc:
+        return raw_json({'error': str(exc), 'results': [], 'mes_write_performed': False})
+    results = []
+    for plan in plans:
+        verifier, flag, terminal_state = verifiers[plan.kind]
+        result = {'kind': plan.kind, 'plan_id': plan.plan_id, 'verified': False}
+        try:
+            receipt = json.loads(await asyncio.wait_for(verifier(plan.plan_id, plan.plan_digest), timeout=95))
+            if not isinstance(receipt, dict):
+                raise ValueError('原核对工具未返回结构化结果。')
+            result['verified'] = receipt.get(flag) is True and receipt.get('state') == terminal_state
+            if receipt.get('state'):
+                result['state'] = receipt['state']
+            if receipt.get('error'):
+                result['error'] = receipt['error']
+        except (ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError, sqlite3.Error) as exc:
+            result['error'] = str(exc) or '核对超时，请读取原计划状态。'
+        results.append(result)
+    return raw_json({'all_verified': all(item['verified'] for item in results), 'results': results,
+                     'mes_write_performed': False, 'original_plans_reusable': False})
