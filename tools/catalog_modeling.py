@@ -34,9 +34,10 @@ ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReferen
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
                   | QualityConfiguration | OrderCatalog | RepairCatalog | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
-WritableCatalogEntity = ExtendedEntity | IdentityCatalog
+DelegationReasonEntity = Literal['DelegationReasonCodes']
+WritableCatalogEntity = ExtendedEntity | IdentityCatalog | DelegationReasonEntity
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
-CatalogEntity = MaintenanceEntity | ExtendedEntity | IdentityCatalog
+CatalogEntity = MaintenanceEntity | ExtendedEntity | IdentityCatalog | DelegationReasonEntity
 DetailEntity = ExtendedEntity | IdentityCatalog
 BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs']
 CountableEntity = BrowsableEntity | Literal['ReleaseReasons']
@@ -80,6 +81,7 @@ EntityService = {
     'SalesOrders': 'SalesOrderMaint', 'Customers': 'CustomerMaint', 'Vendors': 'VendorMaint',
     'OrderTypes': 'OrderTypeMaint', 'Owners': 'OwnerMaint',
     'Employees': 'EmployeeMaint', 'EmployeeGroups': 'EmployeeGroupMaint', 'Roles': 'RoleMaint',
+    'DelegationReasonCodes': 'DelegationReasonCodeMaint',
     'RolePermissionses': 'RolePermissionsMaint', 'ESigRequirements': 'ESigRequirementMaint',
     'ESigRoleGroups': 'ESigRoleGroupMaint', 'ESigMeanings': 'ESigMeaningMaint',
 }
@@ -111,7 +113,7 @@ PERSONNEL_COLLECTION_SCHEMAS = {
     'defaultForObjectTypes': '',
 }
 PERSONNEL_GROUP_MEMBERS = {'EmployeeGroups': 'Employees', 'ESigRoleGroups': 'Roles'}
-WRITABLE_CATALOG_ENTITIES = frozenset(value for group in get_args(ExtendedEntity) for value in get_args(group))
+WRITABLE_CATALOG_ENTITIES = frozenset(value for group in get_args(ExtendedEntity | DelegationReasonEntity) for value in get_args(group))
 INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
                        'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
@@ -565,6 +567,8 @@ def _body(entity, fields, contract, *, require_fields=False):
     collections = DELTA_COLLECTIONS.get(entity, ())
     allowed_deltas = {collection + '-Expanded' for collection in collections}
     payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True, odata_deltas=bool(collections))
+    if entity == 'DelegationReasonCodes' and set(payload) - {'name', 'description', 'notes'}:
+        raise ValueError('委托原因仅维护名称、描述和备注。')
     for key in payload:
         if key.endswith('-Expanded') and key not in allowed_deltas:
             raise ValueError('该集合未开放增量维护。')

@@ -11,7 +11,6 @@ from tools import mcp,quality_approval_delegation as c,quality_approval_decision
 from core import signature_channel,http_client,quality_signature_vault as vault_module
 from tests.test_quality_approval_decisions import env as decision_env,actions_env,approval_env,base_env,prepare as decide
 from tests.test_quality_approval_actions import EVENT,ORG,OWNER,ROLE,OTHER,SHEET,ENTRY,DECISION,execute,snap
-from tests.test_quality_event_update import schema_fixture
 
 REASON='000000000000e001';DELEGATION='000000000000e002';TXN='000000000000e003';MAIN='000000000000e004';SIGN='000000000000e005'
 TOKEN='Bearer FAKE_DELEGATION_SESSION_ONLY';SECRET='FAKE_DELEGATE_SIGNATURE_ONLY'
@@ -73,7 +72,13 @@ def env(decision_env,monkeypatch):
     original_decision_request=d.request
     async def decision_request(method,path,**kw):
         if method=='GET' and s.get('signed'):
-            schemas=copy.deepcopy(schema_fixture()['components']['schemas'])
+            schemas={
+                'QualityESigDetail': {'properties': {
+                    'signer': {'$ref':'#/components/schemas/NamedObjectRef'},
+                    'signerPassword': {'type':'string'}, 'userRequired': {'type':'boolean'},
+                }},
+                'EventToPerform': {'properties': {'eventName': {'type':'string'}}},
+            }
             props={key:{'$ref':'#/components/schemas/'+kind} for key,kind in dict(qualityObject='NamedObjectRef',organization='NamedObjectRef',approvalSheet='NamedSubentityRef',approvalSheetEntry='SubentityRef',approvalDecision='NamedSubentityRef',qualityESigDetail='QualityESigDetail').items()}
             props['processESignatures']={'type':'boolean'};schemas['SignApproval']={'properties':props}
             schemas['SignApprovalPerformEventModel']={'properties':{'event':{'$ref':'#/components/schemas/EventToPerform'},'inputData':{'$ref':'#/components/schemas/SignApproval'}}}
@@ -262,6 +267,118 @@ def test_redelegation_and_missing_history_do_not_create_a_second_transfer(env):
     first=prepare();execute(first);accept_isolated_delegation(first);env['actor']=OTHER
     env['entries'][0]['AssignedApproverId']=None # Native may leave the field empty; history still blocks chaining.
     assert 'error' in prepare() and len(env['submissions'])==1
+
+
+def test_redelegation_prepares_with_exact_last_history(env, monkeypatch):
+    first=prepare()
+    execute(first)
+    accept_isolated_delegation(first)
+    env['actor']=OTHER
+    third='000000000000e033'
+    original_asset=c.t.asset
+    original_membership=c.auth.membership
+
+    async def asset(kind, **kwargs):
+        if kwargs.get('name')=='Third':
+            return dict(entity='Employees',InstanceID=third,Name='Third',IsFrozen=False,ChangeCount=1)
+        return await original_asset(kind, **kwargs)
+
+    async def membership(actor, organization, role):
+        if actor==third:
+            return {'actor':{'InstanceID':third}}
+        return await original_membership(actor, organization, role)
+
+    monkeypatch.setattr(c.t, 'asset', asset)
+    monkeypatch.setattr(c.auth, 'membership', membership)
+    assert 'error' in prepare(target_employee_name='Third', prior_delegation_history_id=SIGN)
+    ready=prepare(target_employee_name='Third', prior_delegation_history_id=DELEGATION)
+    assert ready.get('state')=='ready',ready
+    assert ready['server_context']['original_approver_id']==OWNER
+    assert ready['server_context']['employee_id']==OTHER
+    assert ready['server_context']['target_approver_id']==third
+    assert len(env['submissions'])==1
+
+
+def test_chain_rejects_cycles_and_requires_latest_segment(env):
+    first=prepare()
+    execute(first)
+    first_row=env['delegations'][0]
+    third='000000000000e033'
+    second=dict(first_row,DelegateTaskHistoryId=SIGN,EmployeeId=OTHER,SourceEmployeeId=OTHER,
+                TargetEmployeeId=third,TxnDateGMT='2026-10-29T02:00:01.0000000Z')
+    entry=dict(ApproverId=third,AssignedApproverId=OWNER)
+    assert c.verified_chain(entry,[first_row,second],SIGN)==[OWNER,OTHER,third]
+    with pytest.raises(ValueError):
+        c.verified_chain(entry,[first_row,second],DELEGATION)
+    with pytest.raises(ValueError):
+        c.verified_chain(dict(entry,ApproverId=OWNER),[first_row,dict(second,TargetEmployeeId=OWNER)],SIGN)
+
+
+def test_batch_single_submit_and_per_target_inspection(monkeypatch, env):
+    from tests.test_quality_event_triage import echo
+    first=prepare()
+    snapshot=snap(first)
+    before=snapshot['before']
+    second=copy.deepcopy(before)
+    second_id='000000000000e100'
+    second_sheet='000000000000e101'
+    second_entry='000000000000e102'
+    second['context']['target'].update(Id=second_id,Name='E2')
+    second['sheet']['ApprovalSheetId']=second_sheet
+    second['entry']['ApprovalSheetEntryId']=second_entry
+    monkeypatch.setattr(c,'source',AsyncMock(side_effect=lambda command: before if command['name']=='E' else second))
+
+    async def request(method, path, **kwargs):
+        if method=='GET':
+            assert path.endswith('/DelegateTasks/swagger.json')
+            ref=lambda name: {'$ref':'#/components/schemas/'+name}
+            props=dict(trackableObjects={'type':'array','items':ref('BaseObjectRef')},
+                       comments={'type':'string'},targetEmployee=ref('NamedObjectRef'),delegationReasonCode=ref('NamedObjectRef'))
+            return json.dumps({'components':{'schemas':{'DelegateTasks':{'properties':props}}},
+                               'paths':{'/api/DelegateTasks':{'post':{'requestBody':{'content':{'application/json':{
+                                   'schema':ref('DelegateTasks')}}}}}}})
+        assert path=='/api/DelegateTasks' and kwargs['params']['execute']=='false'
+        data=echo(kwargs['body'])
+        data.update(Employee={'InstanceId':OWNER},ESigRequirement=None,AdditionalESigReqs=[],
+                    ESigDetails=[],ProcessESignatures=True)
+        return json.dumps({'data':data})
+
+    monkeypatch.setattr(c,'request',AsyncMock(side_effect=request))
+    monkeypatch.setattr(env['client'],'request',AsyncMock(return_value=SimpleNamespace(status_code=200)))
+    entries=[c.BatchApprovalEntry(name=name,approval_sheet_id=sheet,approval_entry_id=entry,
+                                  approval_cycle_gmt='2026-10-29T01:00:00Z')
+             for name,sheet,entry in [('E',SHEET,ENTRY),('E2',second_sheet,second_entry)]]
+    ready=result(c.prepare_quality_approval_delegation_batch(entries,'Org','Delegate','Absence','Batch transfer',True))
+    assert ready.get('state')=='ready',ready
+    assert ready['request_preview']['body']['trackableObjects']==[{'instanceId':ENTRY},{'instanceId':second_entry}]
+    assert p.conflicts(snap(ready),{'kind':'quality_approval_delegation_batch','scope_key':'other',
+                                  'environment':p.environment(),
+                                  'resource_writes':['runtime:approval-sheet:id:'+second_sheet]})
+    assert execute(ready)['state']=='unknown'
+    assert 'error' in execute(ready)
+    env['client'].request.assert_awaited_once()
+    assert env['client'].request.await_args.args[1].endswith('/api/DelegateTasks')
+    proof=result(p.inspect_quality_transaction(ready['plan_id'],ready['plan_digest']))
+    assert [item['entry_id'] for item in proof['entries']]==[ENTRY,second_entry]
+    assert not proof['verified_success']
+
+
+def test_list_date_delegations_validates_employee_and_paginates(env, monkeypatch):
+    first=dict(DelegationTaskId=DELEGATION,AssignedEmployeeId=OWNER,TargetEmployeeId=OTHER,DelegatedById=OWNER,
+               DelegationReasonId=REASON,StartDateGMT='2026-12-12T01:00:00Z',EndDateGMT='2026-12-14T01:00:00Z',
+               DelegationForwarding=False,ApplicationType=1,IsFrozen=False,ChangeCount=1)
+    second=dict(first,DelegationTaskId=SIGN)
+    monkeypatch.setattr(c,'schema_check',AsyncMock())
+    sql=AsyncMock(side_effect=[[first,second],[second]])
+    monkeypatch.setattr(c.q,'sql_rows',sql)
+    page=result(c.list_approval_date_delegations(OWNER,limit=1))
+    assert page['rows'][0]['StartDateGMT']=='2026-12-12T01:00:00.0000000Z'
+    assert page['next_after_delegation_id']==DELEGATION
+    next_page=result(c.list_approval_date_delegations(OWNER,DELEGATION,limit=1))
+    assert next_page['rows'][0]['DelegationTaskId']==SIGN and next_page['next_after_delegation_id'] is None
+    assert "DelegationTaskId>'"+DELEGATION+"'" in sql.await_args.args[0]
+    assert 'error' in result(c.list_approval_date_delegations("x' OR 1=1"))
+    assert sql.await_count==2
 
 
 def test_delegation_context_rejects_partial_or_oversupplied_history(env):

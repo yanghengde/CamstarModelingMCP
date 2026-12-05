@@ -90,6 +90,8 @@ TOOL_POLICIES = {
     'get_quality_approval_history': ToolPolicy('quality'),
     'prepare_quality_approval_decision': ToolPolicy('quality'),
     'prepare_quality_approval_delegation': ToolPolicy('quality'),
+    'prepare_quality_approval_delegation_batch': ToolPolicy('quality'),
+    'list_approval_date_delegations': ToolPolicy('quality'),
     'prepare_quality_approval_action': ToolPolicy('quality'),
     'get_quality_approval_context': ToolPolicy('quality'),
     'prepare_quality_event_creation': ToolPolicy('quality'),

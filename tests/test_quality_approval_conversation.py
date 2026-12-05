@@ -23,6 +23,8 @@ def chosen(messages):
     ('查看NCR更新电子签名条件','get_nonconformance_report',False),
     ('请更新NCR备注并按要求多签和协签','prepare_nonconformance_report',True),
     ('请把当前审批条目转派给李工','prepare_quality_approval_delegation',True),
+    ('请把这三条批量转派给李工','prepare_quality_approval_delegation_batch',True),
+    ('查询该员工的日期委托','list_approval_date_delegations',False),
     ('查看该条目转派历史，不要执行','get_quality_approval_context',False),
     ('请批准我受委托的这条审批','prepare_quality_approval_decision',True),
     ('请正式提交质量事件E的草稿','prepare_quality_event_submission',True),
@@ -46,3 +48,8 @@ def test_multiturn_context_keeps_quality_group_without_inventing_missing_paramet
 def test_readonly_repeated_cycle_question_does_not_select_executor():
     names=chosen([dict(role='user',content='查询审批取消后重提的历史，不要执行')])
     assert 'get_quality_approval_history' in names and 'execute_quality_transaction' not in names
+
+
+def test_delegation_reason_updates_route_to_existing_catalog_tools():
+    names=chosen([dict(role='user',content='修改委托原因的描述')])
+    assert 'update_catalog_item' in names and 'list_quality_references' in names

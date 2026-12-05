@@ -203,7 +203,7 @@ async def prepare_quality_approval_decision(action:Literal['approve','reject'],n
     可能通知或推进后续层级时按组织策略明确allow_notifications=true；拒绝不等于退回，也不保证表立即Rejected。MES最终验证人员/角色/组织，预览不是批准。
     execute_quality_transaction系统确认单次提交，unknown保留原对象/表占用，inspect只给原条目证据，不重试。
     组织要求本事务QualityESigDetail单人签名时，可明确require_quality_esign=true：使用证书验证的HTTPS和固定LoadESigDetails核对当前员工/要求，返回同进程本地安全页面链接；只在页面输入口令并核对授权，不在聊天或工具参数输入。一次性引用绑定此计划，过期/取消/重启/任何执行领取后不可复用。通用多签、协签、日期任务仍拒绝；MES单次提交时实际验证，unknown不重试。
-    原生一次DelegateTask转派后的Named1条目可明确allow_delegated_approval=true及delegation_history_id，核实唯一当前周期未撤销历史、原分配人/当前审批人/实际员工及原角色组织授权；与角色替代互斥。不支持日期任务、连续转委托或覆盖身份；原周期历史保留实际ApprovedBy，可按组织要求组合单人质量签名。
+    原生转派后的Named1条目可明确allow_delegated_approval=true及本周期最后一段delegation_history_id，核实完整未撤销转派链、原分配人/当前审批人/实际员工及原角色组织授权；与角色替代互斥。日期任务不进入此签批路径。原周期历史保留实际ApprovedBy，可按组织要求组合单人质量签名。
     """
     return await p.prepare('quality_approval_decision',dict(action=action,name=name,organization_name=organization_name,approval_sheet_id=approval_sheet_id,
         approval_entry_id=approval_entry_id,approval_decision_id=approval_decision_id,comments=comments,object_kind=object_kind,instance_id=instance_id,
