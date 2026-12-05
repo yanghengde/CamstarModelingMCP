@@ -3,7 +3,7 @@ import asyncio
 import json
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from tools import mcp
 from tools.boms import encode
@@ -33,7 +33,7 @@ def checked_status(result, name, explicit_id=None):
 
 
 def build_preview(target, source, requirement, source_balance, children, qty, reason=None, *,
-                  for_reason_selection=False, issue_control=2):
+                  for_reason_selection=False, issue_control=2, return_evidence=None):
     """Check one increment against the current demand and one leaf source."""
     requested = quantity(qty)
     if requested <= 0:
@@ -50,7 +50,10 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
     if issue_control not in SOURCE_TYPES or type(row.get('IssueControl')) is not int or row['IssueControl'] != issue_control:
         raise ValueError('需求行的实际发料模式与所请求的来源事务不同。')
     required = quantity(row.get('QtyRequired'))
-    issued = quantity(row.get('QtyIssued'))
+    from tools.component_return_balance import effective_issued
+    if issue_control == 1 and (row.get('RemovalHistoryDetails') or return_evidence is not None):
+        raise ValueError('序列容器退料后补投尚未开放。')
+    issued = effective_issued(row, return_evidence)
     remaining = quantity(row.get('NetQtyRequired'))
     if remaining != required - issued or quantity(row.get('ActualQtyIssued')) != 0 or requested > remaining:
         raise ValueError('需求余额不一致、存在待处理实际量或本次投料超出净需求。')
@@ -58,9 +61,9 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
         raise ValueError('部分量或补投须明确选择当前需求的差异原因。')
     if requested == required and reason is not None:
         raise ValueError('完整首次投料无需差异原因。')
-    if (row.get('RemovalHistoryDetails') != [] or type(row.get('ValidateQtyDifference')) is not bool
+    if (type(row.get('ValidateQtyDifference')) is not bool
             or any(quantity(row.get(k)) != 0 for k in ('Qty2Required', 'NetQty2Required', 'Qty2Issued', 'ActualQty2Issued'))):
-        raise ValueError('退料、未知差异规则或第二数量超出当前来源预览范围。')
+        raise ValueError('未知差异规则或第二数量超出当前来源预览范围。')
     product = reference(row['Product'], revisioned=True)
     if reference(source.get('Product'), revisioned=True) != product:
         raise ValueError('来源产品身份/固定版本与需求不匹配，不推断替代关系。')
@@ -249,8 +252,13 @@ async def preview_source_issue(container_name, source_container_name, product_na
             balances[0].update({k: serial_state[k] for k in checks})
         children = await rows(f"SELECT TOP 1 ContainerId FROM Container WHERE ParentContainerId='{sid}'")
         out.update(source_balance=balances[0], current_children=children)
+        from tools.component_return_balance import demand_return_evidence
+        evidence = await demand_return_evidence(requirement) if issue_control == 2 else None
+        if evidence is not None:
+            out['return_evidence'] = evidence
         preview_inputs = (target, source, requirement, balances[0], children, qty)
-        body, balance = build_preview(*preview_inputs, for_reason_selection=True, issue_control=issue_control)
+        body, balance = build_preview(*preview_inputs, for_reason_selection=True, issue_control=issue_control,
+                                      return_evidence=evidence)
         body = derived_request(body)
         product = body['serviceDetails'][0]['product']
         if product['name'] != product_name.strip() or product['revision'] != product_revision.strip():
@@ -264,7 +272,7 @@ async def preview_source_issue(container_name, source_container_name, product_na
             if not reason_name:
                 return
             reason = choose(choices, reason_name)
-            with_reason, _ = build_preview(*preview_inputs, reason, issue_control=issue_control)
+            with_reason, _ = build_preview(*preview_inputs, reason, issue_control=issue_control, return_evidence=evidence)
             body = derived_request(with_reason)
             out['difference_reason'] = reason
         elif reason_name:
@@ -292,6 +300,58 @@ async def preview_bulk_component_issue(container_name: str, source_container_nam
         product_revision: str, qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)],
         container_instance_id: str | None = None, source_container_instance_id: str | None = None,
         verify_serialization: bool = False, issue_difference_reason: str = '') -> str:
-    """模式2单来源预览。部分量或补投可查询差异原因，指定原因后可核对非执行回显。正式单次计划使用prepare_bulk_component_issue。"""
+    """模式2单来源预览。部分量可查询差异原因，退料后补投核对原生发退料净额。正式单次计划使用prepare_bulk_component_issue。"""
     return await preview_source_issue(container_name, source_container_name, product_name, product_revision, qty,
         container_instance_id, source_container_instance_id, verify_serialization, issue_difference_reason, 2)
+
+
+class DistributionTarget(BaseModel):
+    container_name: str
+    qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+    container_instance_id: str | None = None
+
+
+@mcp.tool
+async def preview_component_distribution(source_container_name: str, product_name: str, product_revision: str,
+        destinations: Annotated[list[DistributionTarget], Field(min_length=2, max_length=8)],
+        source_container_instance_id: str | None = None) -> str:
+    """只读核对模式2的一源多目标分配。逐目标验证首次完整需求、同产品版本和单位，再校验来源总量。不生成分配提交计划。"""
+    out = {'complete': False, 'submitted': False, 'executable': False, 'service': 'ComponentDistribute'}
+
+    async def inspect():
+        results = []
+        for destination in destinations:
+            if not isinstance(destination, DistributionTarget):
+                destination = DistributionTarget.model_validate(destination)
+            raw = await preview_bulk_component_issue(destination.container_name, source_container_name,
+                product_name, product_revision, destination.qty, destination.container_instance_id,
+                source_container_instance_id)
+            result = json.loads(raw)
+            if (not result.get('source_checks_passed') or result.get('error') or result.get('requires_difference_reason')
+                    or result.get('return_evidence') is not None):
+                raise ValueError(result.get('error') or '各目标须匹配首次完整需求。')
+            results.append(result)
+        first = results[0]
+        baseline = first['source_balance']
+        if any(item['source_balance'] != baseline for item in results):
+            raise ValueError('逐目标核对时来源余额或身份发生变化。')
+        targets = [item['request_preview']['container'] for item in results]
+        if len({identifier(target['instanceId']).casefold() for target in targets}) != len(targets):
+            raise ValueError('每个分配目标须是不同容器。')
+        quantities = [quantity(item['request_preview']['serviceDetails'][0]['actualQtyIssued']) for item in results]
+        total = sum(quantities)
+        available = number(baseline['Qty'])
+        if total > available:
+            raise ValueError('各目标本次数量合计超过观察到的来源余额。')
+        return {'complete': True, 'source_container_id': identifier(baseline['ContainerId']),
+                'unit': first['quantity_context']['unit'], 'observed_available': str(available),
+                'requested_total': str(total), 'projected_source_quantity': str(available - total),
+                'destinations': [{**target, 'qty': str(amount)} for target, amount in zip(targets, quantities)]}
+
+    try:
+        if not 2 <= len(destinations) <= 8:
+            raise ValueError('一次须明确选择2到8个目标容器。')
+        out.update(await asyncio.wait_for(inspect(), 90))
+    except (ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError) as exc:
+        out['error'] = str(exc) or '分配预检超时。'
+    return encode(out)

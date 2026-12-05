@@ -116,7 +116,8 @@ def build_quantity_issue(requirement, qty, difference_reason=None, return_eviden
 EXTERNAL_SOURCE_TYPES = {3: ('LotStock', 6550, 6940), 4: ('Stock', 6560, 6943)}
 
 
-def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, difference_reason=None, *, selection_only=False):
+def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, difference_reason=None, *,
+                         selection_only=False, return_evidence=None):
     """Use the native lot or stock-point subtype for its external tracking fields."""
     if requirement.get('complete') is not True or requirement.get('status') != 'matched' or _has_next_link(requirement):
         raise ValueError('外部物料来源须匹配完整的单条需求。')
@@ -134,11 +135,12 @@ def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, dif
     required = quantity(row.get('QtyRequired'))
     requested = quantity(qty)
     remaining = quantity(row.get('NetQtyRequired'))
-    if (requested <= 0 or requested > remaining or remaining != required - quantity(row.get('QtyIssued'))
-            or row.get('RemovalHistoryDetails') != [] or type(row.get('ValidateQtyDifference')) is not bool
+    from tools.component_return_balance import effective_issued
+    if (requested <= 0 or requested > remaining or remaining != required - effective_issued(row, return_evidence)
+            or type(row.get('ValidateQtyDifference')) is not bool
             or any(quantity(row.get(field)) != 0 for field in ('ActualQtyIssued',
                        'Qty2Required', 'NetQty2Required', 'Qty2Issued', 'ActualQty2Issued'))):
-        raise ValueError('批号及库存点投料要求本次增量不超过净需求，且无退料、待处理量或第二数量。')
+        raise ValueError('批号及库存点投料要求本次增量不超过已核实净需求，且无待处理量或第二数量。')
     if requested < required and difference_reason is None and not selection_only:
         raise ValueError('部分量及补投须明确选择该批号或库存点投料的差异原因。')
     if requested == required and difference_reason is not None:

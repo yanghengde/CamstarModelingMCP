@@ -1,8 +1,8 @@
 {
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
-  "reviewed_registry_tool_count": 385,
-  "recently_reviewed_gap_ids": ["G04", "G05", "G16", "G18"],
+  "reviewed_registry_tool_count": 388,
+  "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G16", "G18", "G20"],
   "gaps": [
     {
       "id": "G01",
@@ -86,8 +86,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "模式1支持首次完整单件序列投料。模式2/3/4支持所声明来源的完整量、部分量及补投。模式5支持数量投料、退料后补投及受限的首次完整双单位或替代料投料。",
-      "missing": "模式2/3/4退料后补投，以及替代料与双单位、部分量或来源追踪的组合仍未接入。本轮扩展待现场写入验收。外部库存由现场系统核对。",
+      "current": "模式1支持首次完整单件序列投料。模式2/3/4支持批量容器、批号或库存点投料，含部分量、补投及按原生历史核实的退料后补投。模式5支持数量投料、退料后补投及受限的首次完整双单位或替代料投料。",
+      "missing": "模式1退料后补投，以及替代料与双单位、部分量或来源追踪的组合仍未接入。模式2/3/4退料后补投待现场写入验收；带来源退料的发起能力见G05。外部库存由现场系统核对。",
       "contracts": [
         "Shopfloor/ComponentIssue",
         "Modeling/BOMs"
@@ -97,7 +97,8 @@
         "tools/component_issue_plans.py",
         "tools/component_issue_payload.py",
         "tools/component_issue_bulk.py",
-        "tools/component_issue_bulk_receipts.py"
+        "tools/component_issue_bulk_receipts.py",
+        "tools/component_return_balance.py"
       ],
       "next_step": "使用可追溯的现场样本逐项验收新增模式、双单位和替代料，再扩展退料后补投等组合。"
     },
@@ -109,8 +110,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "已接入模式5原生退料和替换，按原发料凭证准备，复用投料执行与历史核实。",
-      "missing": "新增写入待现场验收。带来源或替代料实际历史的退换料，以及ComponentDistribute多目标分配仍未接入。",
+      "current": "支持模式5原生退料和替换。ComponentDistribute 已接入一源多目标只读预检，核对各目标需求与来源总量。",
+      "missing": "ComponentDistribute 执行和各目标原生历史归因未接入。带来源或替代料实际历史的退换料仍缺写入契约与验收。",
       "contracts": [
         "Shopfloor/ComponentRemove",
         "Shopfloor/ComponentReplace",
@@ -119,6 +120,7 @@
       "code": [
         "core/tool_catalog.py",
         "tools/component_corrections.py",
+        "tools/component_issue_bulk.py",
         "tools/component_return_balance.py"
       ],
       "next_step": "核对原投料追溯、退料目的地、替换原因及数量余额。"
@@ -310,8 +312,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "当前指定审批人的单次DelegateTask及受委托人受限签批已实现。",
-      "missing": "日期自动委托、连续转委托、批量转派、撤销委托和委托配置维护未开放。",
+      "current": "支持单次指定审批人转派、受委托人受限签批，以及读取指定审批条目关联的原生日期委托记录。",
+      "missing": "日期委托写入、连续转委托、批量转派、撤销委托和配置维护未开放。",
       "contracts": [
         "Shopfloor/DelegateTask",
         "Shopfloor/DelegateTasks",
@@ -383,8 +385,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "支持Spec文档关联、下载、Documents与DocumentSets维护。外部MCP已接入CreateDocuments文件上传及下载哈希核实。",
-      "missing": "已知MES部署上传目录缺失，现场非空上传待验收。现场已有附件的挂接和移除仍待事务身份及历史核实。",
+      "current": "支持Spec文档关联、下载、文档建模及文件上传。容器可查询当前有效附件及历史，准备挂接或移除既有的固定版本文档。",
+      "missing": "挂接和移除待非空现场写入验收。当前限明确容器和固定版本的文档。上传仍受已知MES上传目录缺失影响。",
       "contracts": [
         "Modeling/Documents",
         "Modeling/DocumentSets",
@@ -394,9 +396,10 @@
       "code": [
         "tools/spec_documents.py",
         "tools/document_files.py",
-        "tools/catalog_modeling.py"
+        "tools/catalog_modeling.py",
+        "tools/container_auxiliary.py"
       ],
-      "next_step": "修复部署上传目录后核对非空文件与下载哈希，再验证附件挂接、移除的对象身份和原生历史。"
+      "next_step": "隔离样本验收挂接与移除，核对有效附件及事务历史。修复上传目录后验收文件上传。"
     },
     {
       "id": "G17",
@@ -429,8 +432,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "支持容器计时历史、当前未停止计时器及指定Spec过程计时器的原生StopTimer计划。",
-      "missing": "现场未找到运行中的容器计时样本，停止计时待写入验收。暂停任务计时仍缺隐式任务目标及副作用证据。",
+      "current": "支持过程计时建模、容器当前计时查询、指定Spec计时器的StopTimer及唯一明确运行任务计时器的PauseTaskTimer计划。",
+      "missing": "现场未找到运行中的计时样本，停止及暂停待写入验收。并行任务计时、签名或培训要求的暂停场景仍受限。",
       "contracts": [
         "Shopfloor/PauseTaskTimer",
         "Shopfloor/StopTimer",
@@ -442,7 +445,7 @@
         "tools/production_reporting.py",
         "tools/production_verification.py"
       ],
-      "next_step": "在运行中的 Spec 计时样本验收 StopTimer，再核实 PauseTaskTimer 的任务选择与状态影响。"
+      "next_step": "准备隔离的运行计时样本，验收 StopTimer 和 PauseTaskTimer 的原生历史与状态变化。"
     },
     {
       "id": "G19",
@@ -473,8 +476,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "UOM已有列表、详情、新建、修改和按身份删除。",
-      "missing": "单位换算和跨资料引用影响检查仍缺，删除待现场验收。",
+      "current": "UOM已有列表、详情、新建、修改、按身份删除和按明确方向查询原生换算配置。",
+      "missing": "换算表现场无记录，因子计算、舍入语义和配置写入待核实。跨资料引用影响检查仍缺，删除待现场验收。",
       "contracts": [
         "Modeling/UOMs",
         "Modeling/HoldReasons",

@@ -25,7 +25,8 @@ from tools.process_context import ReadContext
 
 PLAN_DB = Path(__file__).resolve().parents[1] / 'data' / 'production_reporting.sqlite3'
 TTL = 3600
-AUXILIARY_SERVICES = frozenset({'Ship', 'PrintContainerLabel', 'ReprintContainerLabel', 'StopTimer'})
+AUXILIARY_SERVICES = frozenset({'Ship', 'PrintContainerLabel', 'ReprintContainerLabel', 'StopTimer', 'PauseTaskTimer',
+                                'AttachDocument', 'DetachDocument'})
 
 
 def identifier(value):

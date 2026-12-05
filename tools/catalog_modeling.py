@@ -1,4 +1,4 @@
-"""Shared Product, material and BOM interfaces for distinct Modeling capabilities."""
+"""Shared interfaces for catalog Modeling entities with verified contracts."""
 import json
 from typing import Literal, get_args
 
@@ -15,11 +15,16 @@ MaterialEntity = Literal[
     'ProductFamilies', 'Parts', 'PartFamilies', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs',
     'BillTypes', 'SubstitutionReasons',
 ]
-ExtendedEntity = MaterialEntity | Literal['Documents', 'DocumentSets']
+ProductionDefinition = Literal['ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements']
+ProductionReference = Literal['ProcessTimerTypes', 'DispatchRules', 'JobRepairCodes', 'TrainingPlans']
+WorkInstructionEntity = Literal['ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists']
+ExtendedEntity = MaterialEntity | ProductionDefinition | ProductionReference | WorkInstructionEntity | Literal['Documents', 'DocumentSets']
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
-CatalogEntity = MaintenanceEntity | Literal['Documents', 'DocumentSets']
+CatalogEntity = MaintenanceEntity | ExtendedEntity
 BrowsableEntity = ExtendedEntity | Literal['BOMs']
-RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents']
+RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents',
+                         'ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements',
+                         'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists']
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
@@ -28,8 +33,24 @@ EntityService = {
     'BillTypes': 'BillTypeMaint', 'SubstitutionReasons': 'SubstitutionReasonMaint',
     'Workflows': 'WorkflowMaint',
     'Documents': 'DocumentMaint', 'DocumentSets': 'DocumentSetMaint',
+    'ProcessTimers': 'ProcessTimerMaint', 'ProcessTimerTypes': 'ProcessTimerTypeMaint',
+    'MasterRecipes': 'MasterRecipeMaint', 'Recipes': 'RecipeMaint', 'RecipeLists': 'RecipeListMaint',
+    'TrainingRequirements': 'TrainingRequirementMaint', 'TrainingPlans': 'TrainingPlanMaint',
+    'DispatchRules': 'DispatchRuleMaint', 'JobRepairCodes': 'JobRepairCodeMaint',
+    'ElectronicProcedures': 'ElectronicProcedureMaint', 'TaskLists': 'TaskListMaint',
+    'MfgOrderProcedures': 'MfgOrderProcedureMaint', 'MfgOrderTaskLists': 'MfgOrderTaskListMaint',
 }
 REVISIONED = {*get_args(RevisionEntity), 'BOMs'}
+INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
+                       'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
+PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
+DELTA_COLLECTIONS = {
+    'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
+    'RecipeLists': ('tasks',), 'TrainingRequirements': ('trainers',),
+    'ElectronicProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
+    'MfgOrderProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
+    'TaskLists': ('tasks', 'variantTasks'), 'MfgOrderTaskLists': ('tasks', 'variantTasks'),
+}
 ROUTES = {
     'list': ('GET', ''), 'get': ('GET', '/{key}'), 'count': ('GET', '/$count'),
     'selection_values': ('POST', '/RequestSelectionValues'), 'create': ('POST', ''),
@@ -68,18 +89,22 @@ def _body(entity, fields, contract, *, require_fields=False):
     if entity == 'Documents' and any(key.casefold() == 'uploadfile' for key in fields):
         raise ValueError('文件上传需要已核实的部署文件服务。此入口维护文档记录。')
     schema = native.request_body_schema(op, schemas, method, path)
-    document_set = entity == 'DocumentSets'
-    payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True, odata_deltas=document_set)
-    if document_set:
-        if any(key.endswith('-Expanded') and key != 'documentEntries-Expanded' for key in payload):
-            raise ValueError('文档集仅接受文档条目增量。')
-        if 'documentEntries' in payload and 'documentEntries-Expanded' in payload:
-            raise ValueError('文档条目请明确使用一种表示方式。')
+    collections = DELTA_COLLECTIONS.get(entity, ())
+    allowed_deltas = {collection + '-Expanded' for collection in collections}
+    payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True, odata_deltas=bool(collections))
+    for key in payload:
+        if key.endswith('-Expanded') and key not in allowed_deltas:
+            raise ValueError('该集合未开放增量维护。')
+    for collection in collections:
+        if collection in payload and collection + '-Expanded' in payload:
+            raise ValueError(f'{collection} 请明确使用一种表示方式。')
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
-        if document_set and present & {'documentEntries', 'documentEntries-Expanded'}:
-            # Swagger lists both wire forms as required for the same collection.
-            present.update(('documentEntries', 'documentEntries-Expanded'))
+        for collection in collections:
+            alternate = collection + '-Expanded'
+            if present & {collection, alternate}:
+                # Swagger lists both wire forms as required for the same collection.
+                present.update((collection, alternate))
         if missing := set(schema.get('required', ())) - present:
             raise ValueError('缺少必填字段 ' + ', '.join(sorted(missing)))
     return payload
@@ -93,6 +118,30 @@ def _nonempty(value, field):
     if not isinstance(value, str) or not value.strip() or value != value.strip() or '\x00' in value:
         raise ValueError(f'{field} 须为无首尾空白的非空字符串。')
     return value
+
+
+async def _check_procedure_task_lists(entity, payload):
+    task_entity = PROCEDURE_TASK_LIST.get(entity)
+    if not task_entity:
+        return
+    links = list(payload.get('eProcedureDetails') or ())
+    links.extend(item.get('value') for item in payload.get('eProcedureDetails-Expanded') or () if item.get('value'))
+    if len(links) > 100:
+        raise ValueError('一次最多核对100条作业指导明细。')
+    ctx = ReadContext(200)
+    for link in links:
+        if 'taskList' not in link:
+            continue
+        ref = link['taskList']
+        if (not isinstance(ref, dict) or ref.get('useROR') not in (None, False)
+                or not ref.get('revision') or not (ref.get('name') or ref.get('instanceId'))):
+            raise ValueError('作业指导中的任务清单须明确指定固定版本。')
+        row = await ctx.resolve(task_entity, reference(ref.get('name', ''),
+            identifier(ref['instanceId']) if ref.get('instanceId') is not None else None, ref['revision']))
+        if row.get('IsFrozen') is True:
+            raise ValueError('作业指导引用的任务清单已冻结。')
+        link['taskList'] = {**ref, 'name': row['Name'], 'revision': row['Revision'],
+                            'instanceId': identifier(row['InstanceID']), 'useROR': False}
 
 
 async def _find(entity, name, revision=None):
@@ -144,7 +193,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
 async def list_catalog_items(
     entity: BrowsableEntity, name: str = '', revision: str | None = None, offset: int = 0, limit: int = 20,
 ) -> str:
-    """分页查询目录主数据，包括 BOM、零件、产品族、文档和文档集。"""
+    """分页查询目录主数据，包括 BOM、物料、文档、作业指导、任务清单、过程计时器、配方和培训定义。"""
     try:
         _route(entity, 'list')
         if revision is not None and entity not in REVISIONED:
@@ -157,12 +206,23 @@ async def list_catalog_items(
 @mcp.tool
 async def get_catalog_item(
     entity: ExtendedEntity, name: str = '', revision: str | None = None, instance_id: str | None = None,
+    include_details: bool = False,
 ) -> str:
-    """读取新增主数据实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。"""
+    """读取目录实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。作业指导和任务清单可用include_details展开明细。"""
     try:
         _route(entity, 'get')
         ref = reference(name, identifier(instance_id) if instance_id is not None else None, revision)
-        data = await ReadContext(2).resolve(entity, ref, revisioned=entity in REVISIONED)
+        ctx = ReadContext(3 if include_details else 2)
+        data = await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
+        if include_details:
+            field = INSTRUCTION_DETAILS.get(entity)
+            if not field:
+                raise ValueError('该实体当前未提供明细展开。')
+            base = data
+            data = await ctx.get(entity, identifier(base['InstanceID']), {'$expand': field})
+            if (any(data.get(key) != base.get(key) for key in ('InstanceID', 'Name', 'Revision'))
+                    or not isinstance(data.get(field), list)):
+                raise ValueError('明细展开未核实实体身份或缺少集合。')
         return raw_json({'entity': entity, 'data': data, 'complete': not _has_next_link(data)})
     except (ValueError, TypeError) as exc:
         return _error(exc)
@@ -197,6 +257,34 @@ async def count_catalog_items(entity: BrowsableEntity) -> str:
         return await request(method, path, response_formatter=raw_json)
     except (ValueError, KeyError, TypeError) as exc:
         return _error(exc)
+
+
+@mcp.tool
+async def get_employee_training_records(employee_name: str, requirement_name: str, requirement_revision: str) -> str:
+    """按明确员工和固定培训要求版本读取持久培训记录，最多100条。返回原状态和有效期资料。"""
+    from tools.production_reporting import query_rows
+
+    try:
+        ctx = ReadContext(4)
+        employee = await ctx.resolve('Employees', {'Name': _nonempty(employee_name, 'employee_name')}, revisioned=False)
+        definition = await ctx.resolve('TrainingRequirements', {
+            'Name': _nonempty(requirement_name, 'requirement_name'),
+            'Revision': _nonempty(requirement_revision, 'requirement_revision'),
+        })
+        employee_id = identifier(employee['InstanceID'])
+        requirement_id = identifier(definition['InstanceID'])
+        rows = await query_rows(
+            'SELECT TOP 101 TrainingRecordId,EmployeeId,TrainingRequirementId,StatusId,Permission,SetupAccessId,'
+            'ExpirationDateGMT,IsFrozen FROM TrainingRecord '
+            f"WHERE EmployeeId='{employee_id}' AND TrainingRequirementId='{requirement_id}' ORDER BY TrainingRecordId"
+        )
+        if any(row.get('EmployeeId') != employee_id or row.get('TrainingRequirementId') != requirement_id for row in rows):
+            raise ValueError('培训记录与指定员工或培训要求版本不符。')
+        return raw_json({'employee_id': employee_id, 'training_requirement_id': requirement_id,
+                         'training_requirement_revision': definition['Revision'], 'rows': rows[:100],
+                         'truncated': len(rows) > 100})
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        return raw_json({'error': str(exc), 'complete': False})
 
 
 @mcp.tool
@@ -235,6 +323,7 @@ async def create_catalog_item(entity: ExtendedEntity, fields: dict) -> str:
         body = _body(entity, fields, contract, require_fields=True)
         name = _nonempty(_value(body, 'name'), 'name')
         revision = _nonempty(_value(body, 'revision'), 'revision') if entity in REVISIONED else None
+        await _check_procedure_task_lists(entity, body)
         if await _find(entity, name):
             raise ValueError('目标名称已存在，请查询现有对象或使用显式升版。')
         method, path, _, _ = contract
@@ -254,6 +343,7 @@ async def update_catalog_item(
         target = await _target(entity, instance_id, expected_name, expected_revision)
         if any(key.casefold() in {'revision', 'isrevofrcd'} for key in body):
             raise ValueError('升版或 ROR 切换请使用 revise_catalog_item。')
+        await _check_procedure_task_lists(entity, body)
         if any(key.casefold() == 'name' for key in body):
             new_name = _nonempty(_value(body, 'name'), 'name')
             if new_name != target['Name'] and await _find(entity, new_name):
@@ -300,6 +390,7 @@ async def revise_catalog_item(
                 await resolve_route_references(ReadContext(), body)
             else:
                 body = _body(entity, payload, contract, require_fields=True)
+            await _check_procedure_task_lists(entity, body)
             if await _find(entity, name, revision):
                 raise ValueError('目标版本已存在。')
             method, path, _, _ = contract

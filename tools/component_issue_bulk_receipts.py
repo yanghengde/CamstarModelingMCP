@@ -27,12 +27,12 @@ async def receipt(report, *, marker_prefix='Codex bulk '):
         if mode in EXTERNAL_SOURCE_TYPES:
             rebuilt = build_external_issue(before['requirement'], line['actualQtyIssued'], mode,
                                            before.get('external_lot'), before.get('external_stock_point'),
-                                           before.get('difference_reason'))
+                                           before.get('difference_reason'), return_evidence=before.get('return_evidence'))
         else:
             base, _ = build_preview(before['target_status']['data']['ContainerStatusDetails'],
                 before['source_status']['data']['ContainerStatusDetails'], before['requirement'],
                 before['source_balance'], before['current_children'], line['actualQtyIssued'],
-                before.get('difference_reason'), issue_control=mode)
+                before.get('difference_reason'), issue_control=mode, return_evidence=before.get('return_evidence'))
             rebuilt = derived_request(base)
         if body != {**rebuilt, 'comments': marker}:
             raise ValueError('Request does not match the native single-source contract.')
@@ -44,7 +44,7 @@ async def receipt(report, *, marker_prefix='Codex bulk '):
         material = identifier(line['bomLineItem']['instanceId']); qty = number(actual['qtyIssued'])
         reason = line.get('issueDifferenceReason')
         reason_column = ',IssueDifferenceReasonId ' if reason else ' '
-        check_reversal = mode != 2 or reason is not None
+        check_reversal = mode != 2 or reason is not None or before.get('return_evidence') is not None
         context = before['target_status']['data']['ContainerStatusDetails']
         spec = identifier(reference(context['Spec'], revisioned=True)['instanceId'])
         operation = identifier(reference(context['Operation'])['instanceId'])
@@ -111,6 +111,8 @@ async def planned_receipt(payload):
     snap = payload['snapshot']
     body = {**snap['body'], 'comments': payload['marker']}
     before = {'target_status': {'data': {'ContainerStatusDetails': snap['context']}}}
+    if snap.get('return_evidence') is not None:
+        before['return_evidence'] = snap['return_evidence']
     if issue_mode(snap) in EXTERNAL_SOURCE_TYPES:
         args = snap['arguments']
         before.update(requirement={'complete': True, 'status': 'matched', 'data': {

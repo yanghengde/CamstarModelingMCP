@@ -59,10 +59,12 @@ async def get_component_issue_difference_reasons(container_name: str, product_na
         req = json.loads(await get_component_requirement(container_name, product_name, container_instance_id))
         detail = req.get('data', {}).get('IssueDetails') or {}
         if external_lot is not None or external_stock_point is not None:
+            from tools.component_return_balance import demand_return_evidence
             if quantity(qty) >= quantity(detail.get('QtyRequired')):
                 raise ValueError('完整首次投料无需差异原因。')
             body = build_external_issue(req, qty, 3 if external_lot is not None else 4, external_lot,
-                                        external_stock_point, selection_only=True)
+                                        external_stock_point, selection_only=True,
+                                        return_evidence=await demand_return_evidence(req))
         else:
             from tools.component_return_balance import history_balance
             evidence = await history_balance(req) if detail.get('RemovalHistoryDetails') else None

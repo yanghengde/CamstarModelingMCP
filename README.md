@@ -299,6 +299,7 @@ Web 会话按 `username` 组织，当前没有独立登录认证体系；外部 
 | 阅读目的 | 文档 |
 | --- | --- |
 | 查看当前能力缺口与周边开发状态 | [能力缺口](docs/core-capability-gaps.md)、[周边能力进度](docs/core-surrounding-capabilities-roadmap.md) |
+| 查看 Modeling 封装顺序与当前开发进度 | [Modeling MCP 开发计划](docs/modeling-mcp-development-plan.md) |
 | 理解工具目录、按需加载与生效边界 | [工具加载](docs/tool-loading-and-details.md)、[能力刷新](docs/capability-refresh.md) |
 | 排查延迟、查询和图表响应 | [响应性能](docs/response-performance-round.md)、[查询与追溯性能](docs/trace-and-query-performance.md)、[聊天图表](docs/chat-charts.md) |
 | 查看发布核对与质量验收入口 | [发布验收记录](docs/c8-release-acceptance.md)、[质量完成清单](docs/quality-completion-plan.md) |

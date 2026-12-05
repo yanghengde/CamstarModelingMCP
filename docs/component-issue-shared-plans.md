@@ -9,6 +9,7 @@
 - 模式3在 `prepare_component_issue` 传 `external_lot`，可同时传 `external_stock_point`。模式4单独传 `external_stock_point`。部分量或补投须先用 `get_component_issue_difference_reasons` 按同一来源查询原因。按原生历史核对批号、库存点和适用原因，由现场系统核对外部库存。
 - 模式5首次完整双单位投料在 `prepare_component_issue` 同时传 `qty` 和 `qty2`，两者都须满足明确原生需求。核实同时检查第二单位和实际数量。
 - 模式5首次完整单单位替代料投料通过 `substitute_product_name`、`substitute_product_revision` 和 `substitution_reason` 指定。需求行保留原 BOM 产品，实际行使用准许的固定版本替代料，核实同时匹配原 BOM 行、实际产品及替代原因。
+- 模式2/3/4 的退料后补投沿用各自的投料计划。需求有退料时，按原发料与原生退料历史核对净额，提交前重复核对。同一需求可使用另一个符合要求的新来源。此入口接受已经发生的原生退料，带来源退料仍须通过现场原生流程发起。
 
 新增范围使用现场 EDM 和 SQL 列契约，提交及历史匹配由离线测试验证。现场业务写入待验收。下文保留 2026-10-25 阶段记录。
 

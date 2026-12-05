@@ -67,6 +67,39 @@ def _outcome(raw):
     return 'unknown' if not isinstance(data, dict) or data.get('error') or data.get('ErrorCode') else 'acknowledged'
 
 
+@mcp.tool
+async def get_uom_conversion(from_uom: str, to_uom: str, configuration_parent_id: str | None = None) -> str:
+    """查询明确方向的 MES 单位换算配置，返回原生系数、精度和舍入规则。可按配置所属对象的实际ID限定范围。"""
+    from tools.production_reporting import query_rows
+
+    try:
+        names = _name(from_uom), _name(to_uom)
+        source = await _lookup(names[0])
+        target = source if names[0] == names[1] else await _lookup(names[1])
+        if len(source) != 1 or len(target) != 1:
+            raise ValueError('两个单位都须明确匹配一个 MES 单位。')
+        from_id, to_id = source[0]['InstanceID'], target[0]['InstanceID']
+        _key(from_id)
+        _key(to_id)
+        parent_filter = ''
+        if configuration_parent_id is not None:
+            _key(configuration_parent_id)
+            parent_filter = f" AND ParentId='{configuration_parent_id}'"
+        rows = await query_rows(
+            'SELECT TOP 101 isUOMConversionId,isUOMConversionName,ParentId,FromUOMId,ToUOMId,'
+            'ConversionFactor,DecimalPlaces,RoundingRule,IsFrozen FROM isUOMConversion '
+            f"WHERE FromUOMId='{from_id}' AND ToUOMId='{to_id}'{parent_filter} ORDER BY isUOMConversionId"
+        )
+        if any(row.get('FromUOMId') != from_id or row.get('ToUOMId') != to_id
+               or configuration_parent_id is not None and row.get('ParentId') != configuration_parent_id for row in rows):
+            raise ValueError('换算配置的单位方向或所属对象未匹配。')
+        return raw_json({'source': 'MES isUOMConversion', 'from_uom_id': from_id, 'to_uom_id': to_id,
+                         'rows': rows[:100], 'truncated': len(rows) > 100,
+                         'calculation_performed': False, 'note': '返回原生配置值，换算算法及舍入语义仍需现场核实。'})
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        return raw_json({'error': str(exc), 'complete': False})
+
+
 async def _verify(out, key, changes):
     out['instance_id'] = key
     after = await _read(key)

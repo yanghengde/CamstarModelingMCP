@@ -92,6 +92,106 @@ def test_timer_history_can_include_only_the_current_container_status_timers(monk
     assert 't.ParentId=c.CurrentStatusId' in sql and f"c.ContainerId='{ID}' AND t.IsStoped=0" in sql
 
 
+def test_attachment_history_returns_only_the_resolved_container(monkeypatch):
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({}, ID)))
+    query = AsyncMock(side_effect=[[{'ObjectInstanceId': ID, 'IsDetached': 'true'}], [{'ObjectInstanceId': OTHER}]])
+    monkeypatch.setattr(production, 'query_rows', query)
+    result = run(auxiliary.get_container_auxiliary_history('C', 'attachments'))
+    assert result['rows'] == [{'ObjectInstanceId': ID, 'IsDetached': 'true'}]
+    assert 'FilePath' not in query.await_args.args[0] and f"a.ObjectInstanceId='{ID}'" in query.await_args.args[0]
+    assert 'error' in run(auxiliary.get_container_auxiliary_history('C', 'attachments'))
+
+
+def test_current_attachment_requires_native_identity_and_excludes_file_locator(monkeypatch):
+    reply = {'ContainerInstance': {'Name': 'C', 'InstanceId': ID}, 'ObjectInstance': {'InstanceId': ID},
+             'AttachedDocuments': [{'ObjectInstanceID': ID, 'IsDetached': False, 'UseROR': False,
+                                     'Document': {'Name': 'Guide', 'Revision': 'A', 'InstanceId': OTHER},
+                                     'FilePath': 'nonpublic locator'}]}
+    http = AsyncMock(return_value=json.dumps(reply))
+    monkeypatch.setattr(auxiliary, 'request', http)
+    container = {'name': 'C', 'instanceId': ID}
+    expected = {'document_id': OTHER, 'name': 'Guide', 'revision': 'A', 'use_ror': False}
+    assert asyncio.run(auxiliary.current_attachments(container, 2140)) == [expected]
+    method, path = http.await_args.args
+    assert (method, path) == ('POST', '/api/GetAttachedDocuments')
+    assert http.await_args.kwargs['retry_read_only'] is True
+    assert http.await_args.kwargs['body']['objectInstance']['instanceId'] == ID
+
+
+def test_uom_conversion_exposes_only_explicit_mapped_direction(monkeypatch):
+    lookup = AsyncMock(side_effect=[[{'InstanceID': ID}], [{'InstanceID': OTHER}]])
+    monkeypatch.setattr(uoms, '_lookup', lookup)
+    query = AsyncMock(return_value=[{'FromUOMId': ID, 'ToUOMId': OTHER, 'ConversionFactor': '1000'}])
+    monkeypatch.setattr(production, 'query_rows', query)
+    mapping = run(uoms.get_uom_conversion('KG', 'G'))
+    assert mapping['rows'][0]['ConversionFactor'] == '1000' and not mapping['calculation_performed']
+    assert f"FromUOMId='{ID}' AND ToUOMId='{OTHER}'" in query.await_args.args[0]
+
+
+def test_attach_requires_absence_and_verifies_native_current_list(monkeypatch, tmp_path):
+    import pytest
+
+    monkeypatch.setattr(production, 'PLAN_DB', tmp_path / 'attachment.sqlite')
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({'Status': 1}, ID)))
+    monkeypatch.setattr(auxiliary, 'persistent_state', AsyncMock(return_value={'Status': 1, 'CurrentHoldCount': 0, 'CDOTypeId': 2140}))
+    monkeypatch.setattr(auxiliary, 'named_reference', AsyncMock(return_value=(
+        {'name': 'Guide', 'revision': 'A', 'instanceId': OTHER, 'useROR': False}, {'Status': 1, 'IsFrozen': False},
+    )))
+    expected = {'name': 'Guide', 'revision': 'A', 'document_id': OTHER, 'use_ror': False}
+    current = AsyncMock(side_effect=[[], [expected], [], [expected]])
+    monkeypatch.setattr(auxiliary, 'current_attachments', current)
+    monkeypatch.setattr(auxiliary, 'native_contract', AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(auxiliary, 'normalize_modeling_payload', lambda _service, body, *_args, **_kwargs: body)
+    prepared = run(auxiliary.prepare_container_auxiliary_action('attach_document', 'C', document_name='Guide', document_revision='A'))
+    assert prepared['state'] == 'ready' and prepared['request']['attachedDocument']['useROR'] is False
+    blocked = run(auxiliary.prepare_container_auxiliary_action('attach_document', 'C', document_name='Guide', document_revision='A'))
+    assert blocked['executable'] is False
+    header = {'HistoryMainlineId': '3'*16, 'TxnId': '4'*16}
+    detail = {**header, 'ObjectInstanceId': ID, 'AttachedDocumentId': OTHER, 'DocumentName': 'Guide',
+              'DocumentRevision': 'A', 'Comments': prepared['request']['comments'], 'AttachDocumentHistoryId': '5'*16,
+              'AttachmentType': 3, 'IsDetached': False, 'UseROR': False}
+    monkeypatch.setattr(production, 'query_rows', AsyncMock(return_value=[detail]))
+    snap = {'service': 'AttachDocument', 'body': prepared['request'], 'container_id': ID,
+            'dependencies': {'target_document': expected, 'attachments': []}}
+    with pytest.raises(ValueError, match='当前有效附件'):
+        asyncio.run(auxiliary.receipt(snap, header))
+    assert asyncio.run(auxiliary.receipt(snap, header))['effect'] == 'mes_document_attached'
+
+
+def test_pause_receipt_requires_original_task_reason_and_timer_stopped(monkeypatch):
+    import pytest
+
+    header = {'HistoryMainlineId': '3'*16, 'TxnId': '4'*16}
+    task_id, reason_id, step_id = '5'*16, '6'*16, '7'*16
+    detail = {**header, 'PauseTaskHistoryId': '8'*16, 'ContainerId': ID, 'TaskId': task_id,
+              'PauseReasonId': reason_id, 'StepId': step_id, 'ElapsedTaskTime': '0.5'}
+    query = AsyncMock(side_effect=[[detail], [{'TimerId': OTHER}], [detail], []])
+    monkeypatch.setattr(production, 'query_rows', query)
+    snap = {'service': 'PauseTaskTimer', 'container_id': ID,
+            'body': {'task': {'instanceId': task_id}, 'pauseReason': {'instanceId': reason_id}},
+            'counters': {'WorkflowStepId': step_id}, 'dependencies': {'timer': {'TimerId': OTHER}}}
+    with pytest.raises(ValueError, match='当前计时状态'):
+        asyncio.run(auxiliary.receipt(snap, header))
+    assert asyncio.run(auxiliary.receipt(snap, header))['effect'] == 'mes_task_timer_paused'
+
+
+def test_dated_delegation_lookup_binds_assigned_and_current_approver(monkeypatch):
+    import pytest
+    from tools import quality_approval_delegation as delegation
+
+    entry = {'DelegationTaskId': ID, 'AssignedApproverId': OTHER, 'ApproverId': '3'*16}
+    row = dict.fromkeys(delegation.DATED_COLUMNS.split(','))
+    row.update(DelegationTaskId=ID, AssignedEmployeeId=OTHER, TargetEmployeeId='3'*16,
+               StartDateGMT='2026-12-01T10:00:00Z', EndDateGMT='2026-12-07T10:00:00Z')
+    monkeypatch.setattr(delegation, 'schema_check', AsyncMock())
+    query = AsyncMock(return_value=[row])
+    monkeypatch.setattr(delegation.q, 'sql_rows', query)
+    assert asyncio.run(delegation.dated_assignment(entry))['StartDateGMT'].startswith('2026-12-01T10:00:00')
+    assert f"DelegationTaskId='{ID}'" in query.await_args.args[0]
+    with pytest.raises(ValueError, match='未与指定条目匹配'):
+        asyncio.run(delegation.dated_assignment({**entry, 'ApproverId': '4'*16}))
+
+
 def test_stop_timer_binds_the_original_timer_and_rejects_running_state(monkeypatch, tmp_path):
     import pytest
 

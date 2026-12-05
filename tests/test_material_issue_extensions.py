@@ -1,5 +1,6 @@
 import asyncio
 import json
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -23,11 +24,31 @@ def result(call):
     return json.loads(asyncio.run(call))
 
 
-@pytest.mark.parametrize(('mode', 'already_issued', 'substitution'), [
-    (2, 0, False), (2, 1, False), (1, 0, False), (3, 0, False), (3, 1, False), (4, 0, False),
-    (4, 1, False), (5, 0, False), (5, 0, True),
+def test_distribution_preview_checks_combined_source_balance(monkeypatch):
+    observed = {'ContainerId': SOURCE, 'Qty': '3'}
+
+    async def preview(name, _source, _part, _rev, qty, target_id, _source_id):
+        return json.dumps({'source_checks_passed': True, 'source_balance': observed,
+                           'quantity_context': {'unit': {'instanceId': UOM}}, 'request_preview': {
+                               'container': {'name': name, 'instanceId': target_id},
+                               'serviceDetails': [{'actualQtyIssued': qty}],
+                           }})
+
+    monkeypatch.setattr(bulk, 'preview_bulk_component_issue', preview)
+    destinations = [{'container_name': 'D1', 'container_instance_id': TARGET, 'qty': 1},
+                    {'container_name': 'D2', 'container_instance_id': 'a'*16, 'qty': 2}]
+    out = result(bulk.preview_component_distribution('Source', 'Part', 'A', destinations))
+    assert out['complete'] and Decimal(out['projected_source_quantity']) == 0 and not out['executable']
+    destinations[1]['qty'] = 3
+    assert 'error' in result(bulk.preview_component_distribution('Source', 'Part', 'A', destinations))
+
+
+@pytest.mark.parametrize(('mode', 'already_issued', 'substitution', 'returned'), [
+    (2, 0, False, False), (2, 1, False, False), (1, 0, False, False), (3, 0, False, False),
+    (3, 1, False, False), (4, 0, False, False), (4, 1, False, False), (5, 0, False, False), (5, 0, True, False),
+    (2, 1, False, True), (3, 1, False, True), (4, 1, False, True),
 ])
-def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, tmp_path, mode, already_issued, substitution):
+def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, tmp_path, mode, already_issued, substitution, returned):
     needs_reason = mode == 2 or already_issued > 0
     required = 2 if needs_reason else 1
     source_qty = 1 if mode == 1 else 3
@@ -46,6 +67,25 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
             'ActualQty2Issued': 0, 'RemovalHistoryDetails': [], 'ValidateQtyDifference': True,
         },
     }}
+    original_removed = None
+    if returned:
+        original_id, removal_id = 'b' * 16, 'c' * 16
+        req_line = requirement['data']['IssueDetails']
+        req_line.update(QtyIssued=2, RemovalHistoryDetails=[ref('Removal', removal_id)])
+        original = {'IssueActualsHistoryId': original_id, 'TxnId': TXN, 'ProductId': PRODUCT,
+                    'ToContainerId': TARGET, 'Qty': '2', 'Qty2': '0', 'IssueControl': mode,
+                    'UOMId': UOM, 'ProductMaterialListItemId': MATERIAL, 'ReversalStatus': '1',
+                    'CDOTypeId': {2: 6939, 3: 6940, 4: 6943}[mode],
+                    'FromContainerId': 'd' * 16 if mode == 2 else '', 'FromBatchId': '',
+                    'FromLot': 'Prior lot' if mode == 3 else '', 'FromStockPoint': 'Prior stock' if mode == 4 else ''}
+        original_removed = {'RemoveHistoryDetailId': removal_id, 'IssueActualsHistoryId': original_id,
+                            'TxnId': MAIN, 'ProductId': PRODUCT, 'ContainerId': TARGET, 'IssueControl': mode,
+                            'UOMId': UOM, 'QtyRemoved': '1', 'Qty2Removed': '0', 'ReversalStatus': '1'}
+
+        async def read_original(query):
+            return [original_removed] if 'FROM RemoveHistoryDetail' in query else [original]
+
+        monkeypatch.setattr(production, 'query_rows', read_original)
     dual = mode == 5 and not substitution
     unit2_id, substitute_id = '9' * 16, 'a' * 16
     if dual:
@@ -128,6 +168,9 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
                                                         substitute_product_revision='B', substitution_reason='Replace'))
     assert prepared['state'] == 'ready', prepared
     assert prepared['quantity_context']['projected_net_required'] == str(required - 1 - already_issued)
+    if returned:
+        amounts = prepared['quantity_context']
+        assert (amounts['gross_issued'], amounts['returned'], amounts['net_issued']) == ('2', '1', '1')
     keys = prepared['plan_id'], prepared['plan_digest']
 
     options.return_value[0]['IsFrozen'] = True
@@ -141,6 +184,11 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
     serial_state['CurrentHoldCount'] = '0'
     requirement['data']['IssueDetails']['NetQtyRequired'] = required - already_issued
     req.return_value = json.dumps(requirement)
+    if returned:
+        original_removed['ReversalStatus'] = '2'
+        assert result(plans.issue_components(*keys))['submitted'] is False
+        submit.assert_not_awaited()
+        original_removed['ReversalStatus'] = '1'
     assert result(plans.issue_components(*keys))['state'] == 'unknown'
     assert result(plans.issue_components(*keys))['submitted'] is False
     submit.assert_awaited_once()

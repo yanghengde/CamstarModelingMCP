@@ -2,6 +2,8 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import pytest
+
 from agent.llm_client import register_tools
 from agent.tool_routing import select_tools
 from core.tool_catalog import TOOL_POLICIES
@@ -89,3 +91,64 @@ def test_existing_primary_writes_are_not_reintroduced(monkeypatch):
     }, '1'))['submission_state'] == 'not_submitted'
     assert run(catalog.request_catalog_selection_values('Products'))['submission_state'] == 'not_submitted'
     update.assert_not_awaited()
+
+
+@pytest.mark.parametrize('entity,collection', [('MasterRecipes', 'eProcedureDetails'),
+                                               ('RecipeLists', 'tasks'), ('TrainingRequirements', 'trainers')])
+def test_catalog_create_accepts_one_required_collection_form(monkeypatch, entity, collection):
+    schema = {'type': 'object', 'required': ['name', 'revision', collection, collection+'-Expanded'],
+              'properties': {'name': {'type': 'string'}, 'revision': {'type': 'string'},
+                             **{key: {'type': 'array', 'items': {'type': 'string'}}
+                                for key in (collection, collection+'-Expanded')}}}
+    path = f'/api/{entity}'
+    monkeypatch.setattr(catalog.native, 'read_operation_contract', AsyncMock(return_value=(
+        {'requestBody': {'content': {'application/json': {'schema': schema}}}}, {},
+    )))
+    monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    fields = {'name': 'Demo', 'revision': 'A', collection: []}
+    run(catalog.create_catalog_item(entity, fields))
+    assert submit.await_args.args == (entity, 'POST', path, fields)
+    assert run(catalog.create_catalog_item(entity, {**fields, collection+'-Expanded': []}))['submission_state'] == 'not_submitted'
+    submit.assert_awaited_once()
+
+
+def test_training_record_lookup_binds_employee_and_requirement(monkeypatch):
+    from tools import production_reporting as production
+    requirement_id = 'd' * 16
+    resolve = AsyncMock(side_effect=[{'InstanceID': ID}, {'InstanceID': requirement_id, 'Revision': 'A'}])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    query = AsyncMock(return_value=[{'EmployeeId': ID, 'TrainingRequirementId': requirement_id}])
+    monkeypatch.setattr(production, 'query_rows', query)
+    result = run(catalog.get_employee_training_records('Operator', 'Training', 'A'))
+    assert result['rows'] and result['training_requirement_revision'] == 'A'
+    assert f"EmployeeId='{ID}' AND TrainingRequirementId='{requirement_id}'" in query.await_args.args[0]
+
+
+@pytest.mark.parametrize(('procedure', 'expected_task'), [('ElectronicProcedures', 'TaskLists'),
+                                                       ('MfgOrderProcedures', 'MfgOrderTaskLists')])
+def test_procedure_binds_to_fixed_version_in_correct_task_catalog(monkeypatch, procedure, expected_task):
+    resolve = AsyncMock(return_value={'Name': 'Inspect', 'Revision': 'A', 'InstanceID': ID})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    fields = {'eProcedureDetails': [{'sequence': 1, 'taskList': {'name': 'Inspect', 'revision': 'A'}}]}
+    asyncio.run(catalog._check_procedure_task_lists(procedure, fields))
+    assert resolve.await_args.args == (expected_task, {'Name': 'Inspect', 'Revision': 'A'})
+    assert fields['eProcedureDetails'][0]['taskList'] == {
+        'name': 'Inspect', 'revision': 'A', 'instanceId': ID, 'useROR': False,
+    }
+    fields['eProcedureDetails'][0]['taskList']['useROR'] = True
+    with pytest.raises(ValueError, match='固定版本'):
+        asyncio.run(catalog._check_procedure_task_lists(procedure, fields))
+    resolve.assert_awaited_once()
+
+
+def test_instruction_details_expands_original_instance_and_marks_pagination(monkeypatch):
+    base = {'Name': 'Inspect', 'Revision': 'A', 'InstanceID': ID}
+    read = AsyncMock(side_effect=[json.dumps(base), json.dumps({**base, 'Tasks': [{'Name': 'Count'}],
+                                                              'Tasks@odata.nextLink': '/next'})])
+    monkeypatch.setattr(process_context, 'request', read)
+    result = run(catalog.get_catalog_item('MfgOrderTaskLists', instance_id=ID, include_details=True))
+    assert result['data']['Tasks'] == [{'Name': 'Count'}] and not result['complete']
+    assert read.await_args.args == ('GET', '/api/MfgOrderTaskLists/'+ID)
+    assert read.await_args.kwargs['params'] == {'$expand': 'Tasks'}

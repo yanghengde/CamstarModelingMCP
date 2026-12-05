@@ -1,4 +1,4 @@
-"""Bind a mode-5 demand balance to active issue and native removal history."""
+"""Bind a material demand balance to original issue and removal history."""
 from decimal import Decimal
 
 from tools import production_reporting as p
@@ -27,18 +27,29 @@ def effective_issued(row, evidence=None):
     return net
 
 
+async def demand_return_evidence(requirement):
+    row = requirement.get('data', {}).get('IssueDetails') or {}
+    if requirement.get('complete') is True and requirement.get('status') == 'matched' and row.get('RemovalHistoryDetails'):
+        return await history_balance(requirement)
+    return None
+
+
 async def history_balance(requirement):
+    from tools.component_issue_bulk import SOURCE_TYPES
+    from tools.component_issue_payload import EXTERNAL_SOURCE_TYPES
+
     data = requirement['data']
     row = data['IssueDetails']
-    if row.get('IssueControl') != 5:
-        raise ValueError('退料净额只适用于明确的模式 5 需求。')
+    mode = row.get('IssueControl')
+    if type(mode) is not int or mode not in (2, 3, 4, 5):
+        raise ValueError('此模式尚未接入退料净额核实。')
     container = reference(data.get('ParentContainer'))['instanceId']
     product = reference(row.get('Product'), revisioned=True)['instanceId']
     material = reference(row.get('BOMLineItem'), parent=True)['instanceId']
     unit = reference(row.get('UOM'))['instanceId']
     actuals = await p.query_rows(
         'SELECT TOP 201 a.IssueActualsHistoryId,a.TxnId,a.ProductId,a.ToContainerId,a.Qty,a.Qty2,'
-        'a.FromContainerId,a.FromLot,a.FromStockPoint,a.FromBatchId,d.IssueControl,d.UOMId,'
+        'a.FromContainerId,a.FromLot,a.FromStockPoint,a.FromBatchId,a.CDOTypeId,d.IssueControl,d.UOMId,'
         'd.ProductMaterialListItemId,h.ReversalStatus '
         'FROM IssueActualsHistory a JOIN IssueHistoryDetail d ON d.IssueHistoryDetailId=a.IssueHistoryDetailId '
         'LEFT JOIN HistoryMainline h ON h.TxnId=a.TxnId AND h.ContainerId=a.ToContainerId '
@@ -52,13 +63,27 @@ async def history_balance(requirement):
         aid = p.identifier(actual.get('IssueActualsHistoryId'))
         if (aid in by_id or actual.get('ToContainerId') != container
                 or actual.get('ProductMaterialListItemId') != material or actual.get('ProductId') != product
-                or actual.get('UOMId') != unit or number(actual.get('IssueControl')) != 5
+                or actual.get('UOMId') != unit or number(actual.get('IssueControl')) != mode
                 or number(actual.get('ReversalStatus')) != 1
-                or number(actual.get('Qty2')) != 0
-                or any(key not in actual or actual[key] for key in ('FromContainerId','FromLot','FromStockPoint','FromBatchId'))):
-            raise ValueError('发料历史包含冲销、来源追踪、替代料或不一致记录。')
+                or number(actual.get('Qty2')) != 0):
+            raise ValueError('发料历史包含冲销、替代料、第二数量或身份不一致。')
+        source = {key: actual[key] for key in ('FromContainerId', 'FromLot', 'FromStockPoint', 'FromBatchId')}
+        if mode == 5 and any(source.values()):
+            raise ValueError('模式5的原发料不应含来源追踪。')
+        if mode != 5:
+            native_type = (SOURCE_TYPES if mode == 2 else EXTERNAL_SOURCE_TYPES)[mode][2]
+            required_source = {2: 'FromContainerId', 3: 'FromLot', 4: 'FromStockPoint'}[mode]
+            allowed = {2: {'FromContainerId', 'FromBatchId'}, 3: {'FromLot', 'FromStockPoint'}, 4: {'FromStockPoint'}}[mode]
+            if (number(actual.get('CDOTypeId')) != native_type or not isinstance(source[required_source], str)
+                    or not source[required_source].strip() or any(value for key, value in source.items() if key not in allowed)):
+                raise ValueError('原发料来源类型或追溯值不匹配。')
+            for key in ('FromContainerId', 'FromBatchId'):
+                if source[key]:
+                    p.identifier(source[key])
         by_id[aid] = {'actual_id': aid, 'txn': p.identifier(actual.get('TxnId')),
                       'issued': str(number(actual.get('Qty'))), 'returned': Decimal('0')}
+        if mode != 5:
+            by_id[aid]['source'] = source
     removals = []
     if by_id:
         in_clause = ','.join(f"'{i}'" for i in by_id)
@@ -75,7 +100,7 @@ async def history_balance(requirement):
     for event in removals:
         rid = p.identifier(event.get('RemoveHistoryDetailId'))
         if (rid in removal_ids or event.get('ProductId') != product or event.get('ContainerId') != container
-                or event.get('UOMId') != unit or number(event.get('IssueControl')) != 5
+                or event.get('UOMId') != unit or number(event.get('IssueControl')) != mode
                 or number(event.get('Qty2Removed')) != 0 or number(event.get('ReversalStatus')) != 1):
             raise ValueError('退料历史包含冲销、第二数量或不一致记录。')
         removal_ids.add(rid)

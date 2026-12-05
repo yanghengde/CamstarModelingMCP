@@ -1,20 +1,24 @@
 """Container shipping, label operations and read-only history."""
 import asyncio
+import json
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Literal
 
 from core.modeling_payload import normalize_modeling_payload
+from core.http_client import request
 from tools import mcp, production_reporting as p
 from tools.component_corrections import native_contract
 from tools.container_lifecycle import persistent_state
-from tools.modeling_details import raw_json
+from tools.modeling_details import raw_json, _has_next_link
 from tools.process_context import ReadContext
 
 
 SERVICES = {'ship': 'Ship', 'print_label': 'PrintContainerLabel', 'reprint_label': 'ReprintContainerLabel',
-            'stop_timer': 'StopTimer'}
+            'stop_timer': 'StopTimer', 'pause_task_timer': 'PauseTaskTimer',
+            'attach_document': 'AttachDocument', 'detach_document': 'DetachDocument'}
+ATTACHMENT_SERVICES = frozenset({'AttachDocument', 'DetachDocument'})
 LABEL_COUNT_FIELD = {'PrintContainerLabel': ('7309', '17185'), 'ReprintContainerLabel': ('7313', '21194')}
 
 
@@ -68,19 +72,76 @@ async def active_timers(cid, limit, timer_id=None):
     return await p.query_rows(
         f'SELECT TOP {limit} t.TimerId,t.ParentId AS CurrentStatusId,t.ProcessTimerId,'
         't.ProcessTimerName,t.ProcessTimerRevision,t.StartTimeGMT,t.EndTimeGMT,t.IsStoped,'
-        't.SpecStartTimerID,t.TaskStartTimerID,t.ChangeCount '
+        't.SpecStartTimerID,t.TaskStartTimerID,t.ChangeCount,task.TaskItemId,task.TaskItemName '
         'FROM Container c JOIN Timer t ON t.ParentId=c.CurrentStatusId '
+        'LEFT JOIN StartTimerTaskDtl task_timer ON task_timer.StartTimerTaskDtlId=t.TaskStartTimerID '
+        'LEFT JOIN TaskItem task ON task.TaskItemId=task_timer.ParentId '
         f"WHERE c.ContainerId='{p.identifier(cid)}' AND t.IsStoped=0{exact_timer} "
         'ORDER BY t.StartTimeGMT DESC,t.TimerId'
     )
 
 
+def attachment_context(container, object_type_id):
+    return {'containerInstance': container,
+            'objectInstance': {'instanceId': container['instanceId'], 'cdoTypeName': 'Container'},
+            'objectTypeId': object_type_id, 'instanceName': container['name'], 'isContainer': True}
+
+
+async def current_attachments(container, object_type_id):
+    body = attachment_context(container, object_type_id)
+    body.update(includeAttached=True, includeDetached=False)
+    raw = await request('POST', '/api/GetAttachedDocuments', base_url=p.CAMSTAR_QUERY_BASE_URL, body=body,
+                        params={'execute': 'true', '$expand': 'AttachedDocuments,ContainerInstance,ObjectInstance'},
+                        response_formatter=raw_json, retry_read_only=True)
+    result = json.loads(raw.split('Response: ', 1)[-1])
+    rows = result.get('AttachedDocuments')
+    ref = result.get('ContainerInstance') or {}
+    obj = result.get('ObjectInstance') or {}
+    cid = container['instanceId']
+    if (result.get('error') or result.get('ErrorCode') or _has_next_link(result)
+            or (ref.get('InstanceId') or ref.get('InstanceID')) != cid or ref.get('Name') != container['name']
+            or (obj.get('InstanceId') or obj.get('InstanceID')) != cid
+            or not isinstance(rows, list) or len(rows) > 100):
+        raise ValueError('原生附件查询未完整确认目标容器或返回结果。')
+    entries = []
+    for row in rows:
+        document = row.get('Document') or row.get('AttachedDocumentInHistory') or {}
+        if row.get('ObjectInstanceID') != cid or p.sql_boolean(row.get('IsDetached'), '附件移除状态'):
+            raise ValueError('附件结果包含其他对象或已移除附件。')
+        entries.append({'document_id': p.identifier(document.get('InstanceId') or document.get('InstanceID')),
+                        'name': document.get('Name') or row.get('DocumentName'),
+                        'revision': document.get('Revision') or row.get('DocumentRevision'),
+                        'use_ror': p.sql_boolean(row.get('UseROR'), '附件当前记录版本标志')})
+    return sorted(entries, key=lambda entry: (entry['document_id'], entry['use_ror']))
+
+
+async def task_timer_binding(timer, requested_task_id):
+    detail_id = p.identifier(timer.get('TaskStartTimerID'))
+    rows = await p.query_rows(
+        'SELECT TOP 2 s.StartTimerTaskDtlId,s.StartTimerId,t.TaskItemId,t.TaskItemName,t.TaskListId,'
+        't.ChangeCount,t.IsFrozen,t.ESigRequirementId,t.TrainingReqGroupId '
+        'FROM StartTimerTaskDtl s JOIN TaskItem t ON t.TaskItemId=s.ParentId '
+        f"WHERE s.StartTimerTaskDtlId='{detail_id}'"
+    )
+    if len(rows) != 1:
+        raise ValueError('当前计时器的任务配置未唯一匹配。')
+    task = rows[0]
+    if (task.get('StartTimerTaskDtlId') != detail_id or task.get('StartTimerId') != timer.get('ProcessTimerId')
+            or task.get('TaskItemId') != requested_task_id or not task.get('TaskItemName')
+            or p.sql_boolean(task.get('IsFrozen'), '任务冻结状态')
+            or any(key not in task or task[key] for key in ('ESigRequirementId', 'TrainingReqGroupId'))):
+        raise ValueError('任务、原计时器或任务签名/培训配置超出此暂停范围。')
+    p.identifier(task['TaskListId'])
+    return task
+
+
 @mcp.tool
 async def get_container_auxiliary_history(
-    container_name: str, kind: Literal['labels', 'timers', 'shipping'], container_instance_id: str | None = None,
+    container_name: str, kind: Literal['labels', 'timers', 'shipping', 'attachments', 'current_attachments'],
+    container_instance_id: str | None = None,
     limit: int = 20, include_active_timers: bool = False,
 ) -> str:
-    """读取容器原生标签、过程计时或发运历史。读取计时时可附带当前状态下未停止的计时器。"""
+    """读取容器标签、计时、发运或附件历史。current_attachments 查询当前有效附件，计时可附带当前未停止的计时器。"""
     try:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit 应为 1..100。')
@@ -108,6 +169,21 @@ async def get_container_auxiliary_history(
                 'FROM HistoryMainline h JOIN MoveHistory m ON m.HistoryMainlineId=h.HistoryMainlineId '
                 f"WHERE h.ContainerId='{cid}' AND h.TxnTypeName='Ship' ORDER BY h.TxnDateGMT DESC,m.MoveHistoryId"
             )
+        elif kind == 'current_attachments':
+            state = await persistent_state(cid)
+            rows = await current_attachments({'name': container_name.strip(), 'instanceId': cid},
+                                             p.sql_number(state['CDOTypeId'], '容器类型', integer=True))
+        elif kind == 'attachments':
+            rows = await p.query_rows(
+                f'SELECT TOP {limit + 1} a.AttachDocumentHistoryId,a.ObjectInstanceId,a.AttachedDocumentId,'
+                'a.DocumentName,a.DocumentRevision,a.AttachAsROR,a.UseROR,a.IsDetached,a.DocTransactionDate,'
+                'a.HistoryMainlineId,a.TxnId FROM AttachDocumentHistory a '
+                f"WHERE a.ObjectInstanceId='{p.identifier(cid)}' "
+                'ORDER BY a.DocTransactionDate DESC,a.AttachDocumentHistoryId'
+            )
+            if any(row.get('ObjectInstanceId') != cid for row in rows):
+                raise ValueError('附件历史包含其他对象。')
+            extra['history_scope'] = '附件挂接与移除历史，当前有效附件及权限须另外核对。'
         else:
             raise ValueError('未知历史类别。')
         return raw_json({'container_id': cid, 'kind': kind, 'rows': rows[:limit], 'truncated': len(rows) > limit, **extra})
@@ -175,6 +251,47 @@ async def snapshot(args):
             raise ValueError('同名同起始时间的计时器未唯一匹配，无法归因结束历史。')
         body['timerId'] = timer_id
         dependencies['timer'] = timer
+    elif service == 'PauseTaskTimer':
+        timer_id = p.identifier(args.get('timer_instance_id'))
+        task_id = p.identifier(args.get('task_instance_id'))
+        if (status.get('Status') != 1 or p.sql_number(row['Status'], '容器状态', integer=True) != 1
+                or not p.sql_boolean(row['InProcess'], '进站状态') or p.sql_boolean(row['InRework'], '返工状态')
+                or p.sql_number(row['CurrentHoldCount'], '冻结数', integer=True) != 0):
+            raise ValueError('暂停任务计时限已进站、活动且未冻结、未返工的容器。')
+        rows = await active_timers(cid, 2)
+        if (len(rows) != 1 or rows[0].get('TimerId') != timer_id
+                or rows[0].get('CurrentStatusId') != row.get('CurrentStatusId') or rows[0].get('EndTimeGMT')
+                or rows[0].get('SpecStartTimerID')):
+            raise ValueError('当前仅支持有唯一明确运行任务计时器的容器。')
+        timer = rows[0]
+        gmt_timestamp(timer['StartTimeGMT'])
+        task = await task_timer_binding(timer, task_id)
+        pause_reason, reason = await named_reference(ctx, 'PauseReasons', args.get('pause_reason'))
+        if reason.get('IsFrozen') is not False:
+            raise ValueError('暂停原因冻结状态须明确为未冻结。')
+        body.update(task={'name': task['TaskItemName'], 'instanceId': task_id,
+                          'parent': {'instanceId': task['TaskListId']}}, pauseReason=pause_reason)
+        dependencies.update(timer=timer, task=task, pause_reason=reason)
+    elif service in ATTACHMENT_SERVICES:
+        if (status.get('Status') != 1 or p.sql_number(row['Status'], '容器状态', integer=True) != 1
+                or p.sql_number(row['CurrentHoldCount'], '冻结数', integer=True) != 0):
+            raise ValueError('附件维护限活动且未冻结的容器。')
+        if not args.get('document_revision'):
+            raise ValueError('须指定明确文档版本。')
+        document, definition = await named_reference(ctx, 'Documents', args.get('document_name'), args['document_revision'])
+        if definition.get('Status') != 1 or definition.get('IsFrozen') is not False:
+            raise ValueError('文档版本须明确为活动且未冻结。')
+        container = body.pop('container')
+        object_type = p.sql_number(row['CDOTypeId'], '容器类型', integer=True)
+        current = await current_attachments(container, object_type)
+        matches = [entry for entry in current if entry['name'] == document['name'] or entry['document_id'] == document['instanceId']]
+        target = {'document_id': document['instanceId'], 'name': document['name'],
+                  'revision': document['revision'], 'use_ror': False}
+        if (service == 'AttachDocument' and matches) or (service == 'DetachDocument' and matches != [target]):
+            raise ValueError('同文档已挂接，或当前附件未唯一匹配指定固定版本。')
+        body.update(attachment_context(container, object_type))
+        body.update(attachmentType=3, attachedDocument=document, attachAsROR=False)
+        dependencies.update(attachments=current, target_document=target, document_change_count=definition.get('ChangeCount'))
     else:
         count = args.get('label_count')
         if type(count) is not int or not 1 <= count <= 2147483647:
@@ -212,6 +329,53 @@ async def snapshot(args):
 async def receipt(snap, header):
     service, body = snap['service'], snap['body']
     mid = p.identifier(header['HistoryMainlineId'])
+    if service == 'PauseTaskTimer':
+        cid = p.identifier(snap['container_id'])
+        tid = p.identifier(snap['dependencies']['timer']['TimerId'])
+        rows = await p.query_rows(
+            'SELECT TOP 2 PauseTaskHistoryId,ContainerId,HistoryMainlineId,TxnId,TaskId,PauseReasonId,StepId,ElapsedTaskTime '
+            f"FROM PauseTaskHistory WHERE HistoryMainlineId='{mid}'"
+        )
+        if len(rows) != 1:
+            raise ValueError('未找到唯一原生任务暂停历史。')
+        detail = rows[0]
+        p.identifier(detail.get('PauseTaskHistoryId'))
+        if (detail.get('HistoryMainlineId') != mid or detail.get('TxnId') != header['TxnId']
+                or detail.get('ContainerId') != cid or detail.get('TaskId') != body['task']['instanceId']
+                or detail.get('PauseReasonId') != body['pauseReason']['instanceId']
+                or detail.get('StepId') != p.identifier(snap['counters']['WorkflowStepId'])
+                or p.sql_number(detail.get('ElapsedTaskTime'), '任务已用时间') < 0
+                or await p.query_rows(f"SELECT TOP 1 TimerId FROM Timer WHERE TimerId='{tid}' AND IsStoped=0")):
+            raise ValueError('任务暂停历史的原任务、步骤、原因或当前计时状态未匹配。')
+        return {'effect': 'mes_task_timer_paused', 'timer_id': tid, 'native_detail': detail}
+    if service in ATTACHMENT_SERVICES:
+        cid = p.identifier(snap['container_id'])
+        txn = p.identifier(header['TxnId'])
+        expected = snap['dependencies']['target_document']
+        rows = await p.query_rows(
+            'SELECT TOP 2 AttachDocumentHistoryId,HistoryMainlineId,TxnId,ObjectInstanceId,AttachedDocumentId,'
+            'DocumentName,DocumentRevision,AttachmentType,IsDetached,UseROR,Comments FROM AttachDocumentHistory '
+            f"WHERE HistoryMainlineId='{mid}' AND ObjectInstanceId='{cid}'"
+        )
+        detached = service == 'DetachDocument'
+        if len(rows) != 1:
+            raise ValueError('未找到唯一原生附件事务明细。')
+        detail = rows[0]
+        p.identifier(detail.get('AttachDocumentHistoryId'))
+        if (detail.get('TxnId') != txn or detail.get('HistoryMainlineId') != mid or detail.get('ObjectInstanceId') != cid
+                or detail.get('AttachedDocumentId') != expected['document_id'] or detail.get('DocumentName') != expected['name']
+                or detail.get('DocumentRevision') != expected['revision'] or detail.get('Comments') != body['comments']
+                or p.sql_number(detail.get('AttachmentType'), '原生附件类型', integer=True) != 3
+                or p.sql_boolean(detail.get('UseROR'), '附件版本规则')
+                or p.sql_boolean(detail.get('IsDetached'), '附件移除状态') != detached):
+            raise ValueError('原生附件事务和计划的容器、文档版本或动作不匹配。')
+        current = await current_attachments(body['containerInstance'], body['objectTypeId'])
+        expected_current = sorted([entry for entry in snap['dependencies']['attachments'] if entry != expected]
+                                  if detached else [*snap['dependencies']['attachments'], expected],
+                                  key=lambda entry: (entry['document_id'], entry['use_ror']))
+        if current != expected_current:
+            raise ValueError('当前有效附件与事务预计结果不符。')
+        return {'effect': 'mes_document_detached' if detached else 'mes_document_attached', 'native_detail': detail}
     if service == 'StopTimer':
         timer = snap['dependencies']['timer']
         tid = p.identifier(body['timerId'])
@@ -285,22 +449,28 @@ async def receipt(snap, header):
 
 @mcp.tool
 async def prepare_container_auxiliary_action(
-    action: Literal['ship', 'print_label', 'reprint_label', 'stop_timer'], container_name: str,
+    action: Literal['ship', 'print_label', 'reprint_label', 'stop_timer', 'pause_task_timer',
+                    'attach_document', 'detach_document'], container_name: str,
     container_instance_id: str | None = None, shipment_destination: str | None = None,
     label_count: int | None = None, label_definition: str | None = None, label_revision: str | None = None,
     print_queue: str | None = None, label_history_id: str | None = None, reprint_reason: str | None = None,
     comments: str = '', timer_instance_id: str | None = None,
+    document_name: str | None = None, document_revision: str | None = None,
+    task_instance_id: str | None = None, pause_reason: str | None = None,
 ) -> str:
-    """准备发运、打印、补打或停止当前指定Spec过程计时器的计划。使用execute_production_station_transition提交。"""
+    """准备发运、标签、停止过程计时、暂停明确任务计时或固定版本文档附件计划。使用execute_production_station_transition提交。"""
     try:
         inputs = dict(shipment_destination=shipment_destination, label_count=label_count,
                       label_definition=label_definition, label_revision=label_revision, print_queue=print_queue,
                       label_history_id=label_history_id, reprint_reason=reprint_reason,
-                      timer_instance_id=timer_instance_id)
+                      timer_instance_id=timer_instance_id, document_name=document_name, document_revision=document_revision,
+                      task_instance_id=task_instance_id, pause_reason=pause_reason)
         allowed = {'ship': {'shipment_destination'},
                    'print_label': {'label_count', 'label_definition', 'label_revision', 'print_queue'},
                    'reprint_label': {'label_count', 'label_history_id', 'reprint_reason'},
-                   'stop_timer': {'timer_instance_id'}}
+                   'stop_timer': {'timer_instance_id'}, 'pause_task_timer': {'timer_instance_id', 'task_instance_id', 'pause_reason'},
+                   'attach_document': {'document_name', 'document_revision'},
+                   'detach_document': {'document_name', 'document_revision'}}
         if action not in allowed or any(v is not None and k not in allowed[action] for k, v in inputs.items()):
             raise ValueError('动作与参数不匹配。')
         args = dict(action=action, service=SERVICES[action], container_name=container_name,

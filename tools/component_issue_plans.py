@@ -17,6 +17,7 @@ from tools.boms import encode
 from tools.component_issue import get_component_requirement, get_component_issue_history
 from tools.component_issue_payload import (EXTERNAL_SOURCE_TYPES, build_external_issue, build_quantity_issue,
     verify_quantity_echo, preview_params, reference, quantity, quantity_context)
+from tools.component_return_balance import demand_return_evidence
 from tools.container_inquiry import get_container_details, get_container_history
 from tools.modeling_details import raw_json
 from core.http_client import request
@@ -93,7 +94,7 @@ def bulk_reconstructed(snapshot):
         checked_status({'complete': True, 'data': {'ContainerStatusDetails': snapshot[key]}}, args[name_key], args[id_key])
     body, balance = build_preview(snapshot['context'], snapshot['source_context'], bulk_requirement(snapshot),
                                  snapshot['source_balance'], [], args['qty'], snapshot.get('difference_reason'),
-                                 issue_control=issue_mode(snapshot))
+                                 issue_control=issue_mode(snapshot), return_evidence=snapshot.get('return_evidence'))
     return derived_request(body), balance
 
 
@@ -111,7 +112,7 @@ def plan_quantities(snapshot):
         return {'scope': scope, 'lot': actual.get('fromLot'),
                 'stock_point': actual.get('fromStockPoint'), 'quantity_this_request': str(requested),
                 'net_required_before': str(remaining), 'projected_net_required': str(remaining - requested),
-                'external_inventory_verified': False}
+                'external_inventory_verified': False, **return_totals(snapshot)}
     body, balance = bulk_reconstructed(snapshot)
     serial = issue_mode(snapshot) == 1
     scope = ('serial_source_first_issue' if serial else
@@ -121,11 +122,16 @@ def plan_quantities(snapshot):
             'net_required_before': str(quantity(snapshot['constraints']['NetQtyRequired'])),
             'quantity_this_request': balance['quantity_this_request'],
             'source_available_before': balance['available_observed'],
-            'projected_net_required': balance['projected_net_required']}
+            'projected_net_required': balance['projected_net_required'], **return_totals(snapshot)}
     if not serial:
         result.update(projected_source_quantity=balance['projected_source_quantity'],
                       note='预测不是库存预留；提交结果须核实同一事务的批量来源历史。')
     return result
+
+
+def return_totals(snapshot):
+    evidence = snapshot.get('return_evidence')
+    return {key: evidence[key] for key in ('gross_issued', 'returned', 'net_issued')} if evidence else {}
 
 
 async def bulk_preview(container_name, source_container_name, product_name, product_revision, qty,
@@ -156,6 +162,8 @@ async def bulk_preview(container_name, source_container_name, product_name, prod
     if reason := result.get('difference_reason'):
         snap['difference_reason'] = reason
         snap['arguments']['issue_difference_reason'] = reason['Name']
+    if result.get('return_evidence') is not None:
+        snap['return_evidence'] = result['return_evidence']
     rebuilt, _ = bulk_reconstructed(snap)
     if (rebuilt != body or body['container']['name'] != container_name.strip() or source['name'] != source_container_name.strip()
             or line['product']['name'] != product_name.strip() or line['product']['revision'] != product_revision.strip()
@@ -179,7 +187,9 @@ async def external_preview(container_name, product_name, product_revision, qty, 
     reference(current.get('Spec'), revisioned=True)
     reference(current.get('Operation')); reference(current.get('Step'))
     requirement = json.loads(await get_component_requirement(target['name'], product_name.strip(), target['instanceId']))
-    body = build_external_issue(requirement, qty, mode, external_lot, external_stock_point, selection_only=True)
+    evidence = await demand_return_evidence(requirement)
+    body = build_external_issue(requirement, qty, mode, external_lot, external_stock_point,
+                                selection_only=True, return_evidence=evidence)
     line = body['serviceDetails'][0]
     if (body['container'] != target or requirement['data'].get('ObjectName') != product_name.strip()
             or line['product']['name'] != product_name.strip() or line['product']['revision'] != product_revision.strip()
@@ -190,7 +200,8 @@ async def external_preview(container_name, product_name, product_revision, qty, 
         if not issue_difference_reason.strip():
             raise ValueError('请用 get_component_issue_difference_reasons 按同一外部来源核对差异原因。')
         reason = choose(await select_for_request(body), issue_difference_reason.strip())
-        body = build_external_issue(requirement, qty, mode, external_lot, external_stock_point, reason)
+        body = build_external_issue(requirement, qty, mode, external_lot, external_stock_point, reason,
+                                    return_evidence=evidence)
     elif issue_difference_reason.strip():
         raise ValueError('完整首次投料无需差异原因。')
     raw = await request('POST', '/api/ComponentIssue', base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
@@ -205,6 +216,8 @@ async def external_preview(container_name, product_name, product_revision, qty, 
     if reason is not None:
         snapshot['difference_reason'] = reason
         snapshot['arguments']['issue_difference_reason'] = reason['Name']
+    if evidence is not None:
+        snapshot['return_evidence'] = evidence
     return snapshot
 
 
@@ -320,7 +333,7 @@ def checked(row, expected_digest, plan_id):
         rebuilt = build_external_issue({'complete': True, 'status': 'matched', 'data': {
             'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}},
             args['qty'], issue_mode(snap), args.get('external_lot'), args.get('external_stock_point'),
-            snap.get('difference_reason'))
+            snap.get('difference_reason'), return_evidence=snap.get('return_evidence'))
         if rebuilt != snap['body']:
             raise ValueError('外部来源计划须保留明确批号或库存点及原生类型。')
     else:
@@ -381,7 +394,7 @@ async def prepare_component_issue(container_name: str, product_name: str, produc
                                   qty2: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)] | None = None,
                                   substitute_product_name: str = '', substitute_product_revision: str = '',
                                   substitution_reason: str = '') -> str:
-    """准备模式5数量投料、模式1单件序列来源或模式3/4批号/库存点投料。模式3/4/5部分量或补投须指定差异原因。模式5首次完整投料可指定qty2，或指定需求允许的固定版本替代料和原因。"""
+    """准备模式5数量投料、模式1单件序列来源或模式3/4批号/库存点投料。部分量须指定差异原因，退料后补投核对原生净额。模式5首次完整投料可指定qty2，或指定需求允许的固定版本替代料和原因。"""
     try:
         if serial_container_instance_id is not None and serial_container_name is None:
             raise ValueError('指定序列来源ID时须同时提供序列来源名称。')
@@ -427,7 +440,7 @@ async def prepare_bulk_component_issue(container_name: str, source_container_nam
         product_revision: str, qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)],
         container_instance_id: str | None = None, source_container_instance_id: str | None = None,
         issue_difference_reason: str = '') -> str:
-    """准备模式2单来源扣减投料计划。首次部分量或补投须指定上下文差异原因。支持固定产品版本、同单位、根叶子来源及无退料/第二数量的需求。确认后使用issue_components。"""
+    """准备模式2单来源扣减投料计划。部分量须指定上下文差异原因。支持退料后按原生历史净额补投，限固定产品版本、同单位及根叶子来源。确认后使用issue_components。"""
     try:
         snap = await asyncio.wait_for(bulk_preview(container_name, source_container_name, product_name,
             product_revision, qty, container_instance_id, source_container_instance_id,

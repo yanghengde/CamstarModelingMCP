@@ -17,6 +17,29 @@ HISTORY_COLUMNS=('DelegateTaskHistoryId,HistoryId,HistoryMainlineId,TxnId,Delega
 SCHEMA={'DelegateTaskHistory':HISTORY_COLUMNS,
     'HistoryMainline':'HistoryMainlineId,HistoryId,TxnId,TxnType,TxnDateGMT,EmployeeId,ReversalStatus',
     'DelegationReasonCode':'DelegationReasonCodeId,ChangeCount'}
+DATED_COLUMNS = ('DelegationTaskId,AssignedEmployeeId,TargetEmployeeId,DelegatedById,DelegationReasonId,'
+                 'StartDateGMT,EndDateGMT,DelegationForwarding,ApplicationType,IsFrozen,ChangeCount')
+
+
+async def dated_assignment(entry):
+    task_id = entry['DelegationTaskId']
+    if task_id is None:
+        return None
+    task_id = iid(task_id)
+    await schema_check({'DelegationTask': DATED_COLUMNS})
+    rows = await q.sql_rows(f"SELECT TOP 2 {DATED_COLUMNS} FROM DelegationTask WHERE DelegationTaskId='{task_id}'", 2)
+    if len(rows) != 1:
+        raise ValueError('审批条目关联的日期委托任务未唯一匹配。')
+    a.complete(rows, DATED_COLUMNS)
+    task = rows[0]
+    if (task['DelegationTaskId'] != task_id or task['AssignedEmployeeId'] != entry['AssignedApproverId']
+            or task['TargetEmployeeId'] != entry['ApproverId']):
+        raise ValueError('日期委托的原审批人与当前审批人未与指定条目匹配。')
+    starts = history.cycle_key(task['StartDateGMT'])
+    ends = history.cycle_key(task['EndDateGMT'])
+    if starts > ends:
+        raise ValueError('日期委托时间范围无效。')
+    return {**{key: task[key] for key in DATED_COLUMNS.split(',')}, 'StartDateGMT': starts, 'EndDateGMT': ends}
 
 
 def opted(args):
