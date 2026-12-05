@@ -32,9 +32,7 @@ ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReferen
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
                   | QualityConfiguration | OrderCatalog | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
-IdentityCreatableEntity = Literal['ESigMeanings', 'SetupAccesses']
-CatalogCreateEntity = ExtendedEntity | IdentityCreatableEntity
-CatalogUpdateEntity = ExtendedEntity | IdentityCatalog
+WritableCatalogEntity = ExtendedEntity | IdentityCatalog
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
 CatalogEntity = MaintenanceEntity | ExtendedEntity | IdentityCatalog
 DetailEntity = ExtendedEntity | IdentityCatalog
@@ -84,25 +82,53 @@ REVISIONED = {*get_args(RevisionEntity), 'BOMs'}
 IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
 IDENTITY_FIELDS = ('InstanceID', 'Name')
 IDENTITY_METADATA = {'description': 'Description', 'notes': 'Notes'}
+IDENTITY_CONFIGURATION = {
+    'Employees': ('FullName', 'EmailAddress', 'CanLogin', 'ModelerAccess', 'PrimaryOrganization',
+                  'TrainingPlan', 'ESigRoleGroup'),
+    'EmployeeGroups': ('DefaultForObjectTypes',),
+    'Roles': ('PermissionType', 'RoleType'),
+    'ESigRoleGroups': ('DefaultForObjectTypes',),
+    'ShopFloorSettingses': ('DefaultLogEntryTypeGroup', 'DefaultLogNameExpression', 'IssueDifferenceReason',
+                            'Level', 'Owner', 'ProductType', 'StartReason', 'Workflow'),
+}
+IDENTITY_COLLECTIONS = {
+    'Employees': {'roles': 'Roles'},
+    'EmployeeGroups': {'entries': 'Entries', 'groups': 'Groups'},
+    'Roles': {'members': 'Members', 'permissions': 'Permissions'},
+    'RolePermissionses': {'permissions': 'Permissions'},
+    'ESigRequirements': {'eSigReqDetails': 'ESigReqDetails'},
+    'ESigRoleGroups': {'entries': 'Entries', 'groups': 'Groups'},
+}
 WRITABLE_CATALOG_ENTITIES = frozenset(value for group in get_args(ExtendedEntity) for value in get_args(group))
 INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
                        'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
+WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
 DELTA_COLLECTIONS = {
+    **{entity: tuple(fields) for entity, fields in IDENTITY_COLLECTIONS.items()},
     'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
     'RecipeLists': ('tasks',), 'TrainingRequirements': ('trainers',),
     'ElectronicProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'MfgOrderProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'TaskLists': ('tasks', 'variantTasks'), 'MfgOrderTaskLists': ('tasks', 'variantTasks'),
+    'DateReqs': ('checklist',), 'RecurringDateReqs': ('checklist',), 'ThruputReqs': ('checklist',),
     'ProductionProcesses': ('eProcedureDetails',), 'BillOfProcesses': ('billOfProcessOverrides',),
     'ChecklistTemplates': ('checklistEntries',),
     'CarrierGroups': ('entries', 'groups'), 'ToolPlans': ('details',),
+    'CarrierStatusCodes': ('statusReasons',), 'ToolGroups': ('entries', 'groups'), 'ScaleGroups': ('entries', 'groups'),
     'ShipmentDestinationGrps': ('entries', 'groups'), 'PrinterLabelDefinitions': ('labelTags',),
     'SchedulingRoutes': ('routeSteps',), 'ERPRoutes': ('routeSteps',),
     'ProcessModelTemplates': ('details', 'organizations', 'onCompleteRules', 'onStartRules'),
     'ActivityTemplates': ('details', 'organizations', 'onExecuteRules'),
     'TriageSpecs': ('triageSpecDetails', 'businessRules'), 'TrainingReqGroups': ('entries', 'groups'),
+    'ResponseSets': ('responses',), 'Customers': ('customerContacts',),
+    'Vendors': ('vendorItems',), 'OrderTypes': ('issueConditions',),
 }
+DETAIL_COLLECTIONS = {
+    entity: {field: field[0].upper() + field[1:] for field in fields}
+    for entity, fields in DELTA_COLLECTIONS.items() if entity not in IDENTITY_ENTITIES and entity != 'ProductionProcesses'
+}
+DETAIL_COLLECTIONS['SalesOrders'] = {'containers': 'Containers'}
 ROUTES = {
     'list': ('GET', ''), 'get': ('GET', '/{key}'), 'count': ('GET', '/$count'),
     'selection_values': ('POST', '/RequestSelectionValues'), 'create': ('POST', ''),
@@ -123,9 +149,12 @@ def _require_writable_catalog(entity):
         raise ValueError('该实体未开放目录写入。')
 
 
-async def _identity_record(entity, ref, fields):
+async def _identity_record(entity, ref, fields, collections=()):
     ctx = ReadContext(1)
     params = {'$select': ','.join(fields)}
+    if collections:
+        params['$select'] += ',' + ','.join(collections)
+        params['$expand'] = ','.join(collections)
     instance_id = ref.get('InstanceID')
     if instance_id is None:
         params.update({'$top': 2, '$filter': "Name eq '" + ref['Name'].replace("'", "''") + "'"})
@@ -139,54 +168,116 @@ async def _identity_record(entity, ref, fields):
     if not isinstance(data, dict):
         raise ValueError('目录项响应须为对象。')
     actual_id = identifier(data.get('InstanceID'))
-    if (_has_next_link(data) or not data.get('Name') or ref.get('Name', data['Name']) != data['Name']
+    if (not data.get('Name') or ref.get('Name', data['Name']) != data['Name']
             or instance_id is not None and actual_id != instance_id or not set(fields) <= data.keys()):
         raise ValueError('目录返回身份或指定字段不完整。')
-    return {key: data[key] for key in fields}
+    if any(not isinstance(data.get(key), list) for key in collections):
+        raise ValueError('管理目录未返回所请求的集合。')
+    result = {key: _project_managed_values(data[key]) for key in (*fields, *collections)}
+    for key in collections:
+        if _has_next_link(data.get(key)) or data.get(f'{key}@odata.nextLink'):
+            result[f'{key}@odata.nextLink'] = True
+    return result
 
 
-def _identity_metadata_fields(fields, *, creating=False):
-    allowed = set(IDENTITY_METADATA)
+def _project_managed_values(value):
+    if isinstance(value, list):
+        return [_project_managed_values(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _project_managed_values(item) for key, item in value.items()
+                if not any(term in key.casefold() for term in ('password', 'passwd', 'credential', 'token', 'secret',
+                                                               'connection', 'authorization', 'passphrase'))}
+    return value
+
+
+def _managed_field_names(entity, *, creating=False):
+    configured = (*IDENTITY_CONFIGURATION.get(entity, ()), *IDENTITY_COLLECTIONS.get(entity, {}))
+    allowed = {*IDENTITY_METADATA, *(key.casefold() for key in configured),
+               *(key.casefold() + '-expanded' for key in IDENTITY_COLLECTIONS.get(entity, {}))}
     if creating:
         allowed.add('name')
+    return allowed
+
+
+def _identity_fields(entity, fields, *, creating=False):
+    allowed = _managed_field_names(entity, creating=creating)
     if not fields or any(not isinstance(key, str) or key.casefold() not in allowed for key in fields):
-        raise ValueError('管理目录只接受 description、notes；创建定义时另提供 name。')
-    if any(not isinstance(value, str) for value in fields.values()):
+        raise ValueError('该管理目录可写字段为 ' + ', '.join(sorted(allowed)))
+    if any(not isinstance(value, str) for key, value in fields.items() if key.casefold() in IDENTITY_METADATA):
         raise ValueError('管理目录描述和备注须使用明确文本，清空请使用空字符串。')
+    for value in fields.values():
+        if isinstance(value, dict):
+            reference_fields = {key.casefold(): field for key, field in value.items()}
+            instance_id = reference_fields.get('instanceid')
+            if instance_id is not None:
+                identifier(instance_id)
+            else:
+                _nonempty(reference_fields.get('name'), '引用名称')
 
 
-async def _update_identity_metadata(entity, instance_id, expected_name, fields, expected_revision):
+async def _managed_target(entity, instance_id, expected_name, expected_revision, fields=()):
     if expected_revision is not None:
         raise ValueError('该管理资料按名称管理。')
-    _identity_metadata_fields(fields)
-    contract = await _contract(entity, 'update')
     target = {'InstanceID': identifier(instance_id), 'Name': _nonempty(expected_name, 'expected_name')}
-    body = _body(entity, {'name': target['Name'], **fields}, contract, require_fields=True)
-    changes = {IDENTITY_METADATA[key.casefold()]: value for key, value in body.items() if key.casefold() != 'name'}
-    projection = (*IDENTITY_FIELDS, 'IsFrozen', 'InstanceLocked', *changes)
-    before = await _identity_record(entity, target, projection)
+    before = await _identity_record(entity, target, (*IDENTITY_FIELDS, 'IsFrozen', 'InstanceLocked', *fields))
     if before['IsFrozen'] is not False or before['InstanceLocked'] is not False:
         raise ValueError('该对象已冻结、锁定或状态未知。')
-    if all(before[key] == value for key, value in changes.items()):
+    return before
+
+
+def _managed_write_fields(entity, body):
+    scalar_names = {**IDENTITY_METADATA, **{k.casefold(): k for k in IDENTITY_CONFIGURATION.get(entity, ())}}
+    changes = {scalar_names[k.casefold()]: v for k, v in body.items() if k.casefold() in scalar_names}
+    collections = tuple(field for key, field in IDENTITY_COLLECTIONS.get(entity, {}).items()
+                        if key in body or key + '-Expanded' in body)
+    return changes, collections
+
+
+async def _update_identity_item(entity, instance_id, expected_name, fields, expected_revision):
+    _identity_fields(entity, fields)
+    contract = await _contract(entity, 'update')
+    body = _body(entity, {'name': _nonempty(expected_name, 'expected_name'), **fields}, contract, require_fields=True)
+    changes, collections = _managed_write_fields(entity, body)
+    before = await _managed_target(entity, instance_id, expected_name, expected_revision, changes)
+    if not collections and all(before[key] == value for key, value in changes.items()):
         return raw_json({'entity': entity, 'instance_id': instance_id, 'submission_state': 'not_needed', 'readback': before})
     method, template, _, _ = contract
     path = template.format(key=instance_id)
+    return await _submit_managed(entity, method, path, body, {'InstanceID': instance_id, 'Name': expected_name})
+
+
+async def _submit_managed(entity, method, path, body, target):
+    changes, collections = _managed_write_fields(entity, body)
     response = await request(method, path, body=body, response_formatter=raw_json)
-    outcome = {'entity': entity, 'instance_id': instance_id, 'route': path, 'submission_state': 'unknown', 'verified': False}
+    outcome = {'entity': entity, 'instance_id': target.get('InstanceID'), 'route': path,
+               'submission_state': 'unknown', 'verified': False}
     if response.startswith(('❌', 'Error')):
         return raw_json({**outcome, 'readback_required': True})
     try:
-        after = await _identity_record(entity, target, projection)
-        checks = {key: after[key] == value for key, value in changes.items()}
-        ack = response.startswith('✅ PUT succeeded (HTTP 204, empty body).')
+        after = await _identity_record(entity, target, (*IDENTITY_FIELDS, *changes), collections)
+        checks = {key: _catalog_value_matches(after[key], value) for key, value in changes.items()}
+        ack = response.startswith(f'✅ {method} succeeded (HTTP ')
         if not ack:
             envelope = json.loads(response)
             ack = isinstance(envelope, dict) and not (envelope.get('error') or envelope.get('ErrorCode'))
-        outcome.update(readback=after, field_checks=checks,
-                       submission_state='acknowledged' if ack else 'unknown', verified=ack and all(checks.values()))
+        outcome.update(instance_id=after['InstanceID'], readback=after, field_checks=checks,
+                       submission_state='acknowledged' if ack else 'unknown',
+                       verified=ack and not collections and all(checks.values()))
+        if collections:
+            outcome['readback_details_complete'] = not _has_next_link(after)
     except (ValueError, KeyError, TypeError, AttributeError):
         outcome['readback_required'] = True
     return raw_json(outcome)
+
+
+def _catalog_value_matches(actual, requested):
+    if isinstance(requested, dict):
+        if not isinstance(actual, dict):
+            return False
+        fields = {key.casefold(): value for key, value in actual.items()}
+        return all(key.casefold() in fields and fields[key.casefold()] == value
+                   for key, value in requested.items() if key != 'cdoTypeName')
+    return actual == requested
 
 
 def _route(entity, operation):
@@ -221,6 +312,8 @@ def _body(entity, fields, contract, *, require_fields=False):
     for collection in collections:
         if collection in payload and collection + '-Expanded' in payload:
             raise ValueError(f'{collection} 请明确使用一种表示方式。')
+    if entity in WORK_INSTRUCTION_ENTITIES:
+        _validate_work_instruction_details(entity, payload, method, schema, schemas)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         for collection in collections:
@@ -243,9 +336,56 @@ def _nonempty(value, field):
     return value
 
 
-async def _check_procedure_task_lists(entity, payload):
+def _validate_work_instruction_details(entity, payload, method, schema, schemas):
+    if 'executionMode' in payload and payload['executionMode'] not in (1, 2):
+        raise ValueError('executionMode 须为 1（顺序执行）或 2（非顺序执行）。')
+    collection = 'eProcedureDetails' if entity in PROCEDURE_TASK_LIST else 'tasks'
+    item_ref = schema.get('properties', {}).get(collection, {}).get('items', {}).get('$ref', '')
+    required = set(schemas.get(item_ref.rsplit('/', 1)[-1], {}).get('required', ()))
+    rows = payload.get(collection) or []
+    deltas = payload.get(collection + '-Expanded') or []
+    if len(rows) + len(deltas) > 100:
+        raise ValueError('一次最多维护 100 条作业指导或任务明细。')
+    additions = list(rows)
+    for delta in deltas:
+        if not isinstance(delta, dict):
+            raise ValueError(f'{collection} 增量须为对象。')
+        action = delta.get('listItemAction') or 'change'
+        if action not in ('add', 'change', 'delete') or method in ('POST', 'PATCH') and action != 'add':
+            raise ValueError(f'{collection} 增量动作须为 add、change 或 delete。创建新版本时仅可 add。')
+        if action == 'add':
+            additions.append(delta.get('value'))
+        elif not delta.get('key') and (type(delta.get('index')) is not int or delta['index'] < 0):
+            raise ValueError(f'{collection} 的 change 和 delete 须提供行键或非负索引。')
+        elif action == 'change' and not delta.get('value'):
+            raise ValueError(f'{collection} 的 change 须提供变更字段。')
+        elif action == 'delete' and delta.get('value') is not None:
+            raise ValueError(f'{collection} 的 delete 只接受行定位信息。')
+    task_names = set()
+    for row in additions:
+        if not isinstance(row, dict) or not row:
+            raise ValueError(f'{collection} 新增行须填写业务字段。')
+        missing = required - {key for key, value in row.items() if value is not None}
+        if missing:
+            raise ValueError(f'{collection} 新增行缺少 ' + ', '.join(sorted(missing)))
+        if collection == 'tasks' and 'name' in row:
+            task_name = _nonempty(row['name'], '任务名称').casefold()
+            if task_name in task_names:
+                raise ValueError('同一次提交中新增的任务名称不能重复。')
+            task_names.add(task_name)
+
+
+async def _check_procedure_task_lists(entity, payload, target=None):
     task_entity = PROCEDURE_TASK_LIST.get(entity)
     if not task_entity:
+        if entity in WORK_INSTRUCTION_ENTITIES and payload.get('prerequisiteTaskList') is not None:
+            prerequisite = await resolve_fixed_procedure_reference(ReadContext(2), entity, payload['prerequisiteTaskList'])
+            name = payload.get('name') or (target or {}).get('Name')
+            revision = payload.get('revision') or (target or {}).get('Revision')
+            if ((target and target['InstanceID'] == prerequisite['instanceId'])
+                    or (name, revision) == (prerequisite['name'], prerequisite['revision'])):
+                raise ValueError('任务清单不能将自身设为前置清单。')
+            payload['prerequisiteTaskList'] = prerequisite
         return
     links = list(payload.get('eProcedureDetails') or ())
     links.extend(item.get('value') for item in payload.get('eProcedureDetails-Expanded') or () if item.get('value'))
@@ -253,25 +393,48 @@ async def _check_procedure_task_lists(entity, payload):
         raise ValueError('一次最多核对100条作业指导明细。')
     ctx = ReadContext(200)
     for link in links:
-        if 'taskList' not in link:
+        if 'taskList' in link:
+            link['taskList'] = await resolve_fixed_procedure_reference(ctx, task_entity, link['taskList'])
+
+
+async def resolve_fixed_procedure_reference(ctx, entity, ref):
+    if (not isinstance(ref, dict) or ref.get('useROR') not in (None, False)
+            or not ref.get('revision') or not (ref.get('name') or ref.get('instanceId'))):
+        raise ValueError('作业指导或任务清单须明确指定固定版本。')
+    _nonempty(ref['revision'], 'revision')
+    if ref.get('name') is not None:
+        _nonempty(ref['name'], 'name')
+    row = await ctx.resolve(entity, reference(ref.get('name', ''),
+        identifier(ref['instanceId']) if ref.get('instanceId') is not None else None, ref['revision']))
+    if row.get('IsFrozen') is True:
+        raise ValueError('引用的作业指导或任务清单已冻结。')
+    return {**ref, 'name': row['Name'], 'revision': row['Revision'],
+            'instanceId': identifier(row['InstanceID']), 'useROR': False}
+
+
+async def bind_modeling_procedures(payload, entity, references):
+    ctx = ReadContext(4)
+    for field, ref in references.items():
+        if ref is None:
             continue
-        ref = link['taskList']
-        if (not isinstance(ref, dict) or ref.get('useROR') not in (None, False)
-                or not ref.get('revision') or not (ref.get('name') or ref.get('instanceId'))):
-            raise ValueError('作业指导中的任务清单须明确指定固定版本。')
-        row = await ctx.resolve(task_entity, reference(ref.get('name', ''),
-            identifier(ref['instanceId']) if ref.get('instanceId') is not None else None, ref['revision']))
-        if row.get('IsFrozen') is True:
-            raise ValueError('作业指导引用的任务清单已冻结。')
-        link['taskList'] = {**ref, 'name': row['Name'], 'revision': row['Revision'],
-                            'instanceId': identifier(row['InstanceID']), 'useROR': False}
+        if field in payload:
+            raise ValueError(f'{field} 请只传入一次。')
+        if not isinstance(ref, dict) or ref.keys() - {'name', 'revision', 'instanceId'}:
+            raise ValueError(f'{field} 只接受 name、revision 和 instanceId。')
+        _nonempty(ref.get('revision'), 'revision')
+        if 'name' in ref:
+            _nonempty(ref['name'], 'name')
+        payload[field] = await resolve_fixed_procedure_reference(ctx, entity, ref)
 
 
 async def _find(entity, name, revision=None):
     filters = ["Name eq '" + name.replace("'", "''") + "'"]
     if revision is not None:
         filters.append("Revision eq '" + revision.replace("'", "''") + "'")
-    result = await ReadContext(1).get(entity, params={'$top': 2, '$filter': ' and '.join(filters)})
+    params = {'$top': 2, '$filter': ' and '.join(filters)}
+    if entity in IDENTITY_ENTITIES:
+        params['$select'] = ','.join(IDENTITY_FIELDS)
+    result = await ReadContext(1).get(entity, params=params)
     rows = result.get('value')
     if not isinstance(rows, list) or any(
         not isinstance(row, dict) or str(row.get('Name', '')).casefold() != name.casefold()
@@ -293,11 +456,36 @@ async def _target(entity, instance_id, name, revision):
     return row
 
 
+async def _expand_catalog_details(ctx, entity, base, fields):
+    data = await ctx.get(entity, identifier(base['InstanceID']), {'$expand': ','.join(fields)})
+    identity_fields = ('InstanceID', 'Name', 'Revision') if entity in REVISIONED else ('InstanceID', 'Name')
+    if (any(data.get(key) != base.get(key) for key in identity_fields)
+            or any(not isinstance(data.get(field), list) for field in fields)):
+        raise ValueError('明细展开未核实实体身份或缺少集合。')
+    return data
+
+
 async def _submit(entity, method, path, body, *, instance_id=None, name=None, revision=None):
     response = await request(method, path, body=body, response_formatter=raw_json)
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
+    work_instruction = entity in WORK_INSTRUCTION_ENTITIES
+    if entity in IDENTITY_ENTITIES:
+        result.pop('mes_response')
     if response.startswith(('❌', 'Error')):
+        if entity in IDENTITY_ENTITIES or work_instruction:
+            result.update(submission_state='unknown', readback_required=True)
         return raw_json(result)
+    if work_instruction:
+        try:
+            data = json.loads(response)
+        except ValueError:
+            data = None
+        acknowledged = response.startswith(f'✅ {method} succeeded (HTTP ') or (
+            isinstance(data, dict) and not (data.get('error') or data.get('ErrorCode'))
+        )
+        result['submission_state'] = 'acknowledged' if acknowledged else 'unknown'
+        if not acknowledged:
+            result['readback_required'] = True
     try:
         if method == 'DELETE':
             readback = await request('GET', path, response_formatter=raw_json)
@@ -306,12 +494,29 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
             ref = {'InstanceID': instance_id} if instance_id else {'Name': name}
             if revision is not None:
                 ref['Revision'] = revision
-            if entity in IDENTITY_ENTITIES:
-                result['readback'] = await _identity_record(entity, ref, (*IDENTITY_FIELDS, *IDENTITY_METADATA.values()))
-            else:
-                result['readback'] = await ReadContext(2).resolve(entity, ref, revisioned=entity in REVISIONED)
+            details = [
+                field for key, field in DETAIL_COLLECTIONS.get(entity, {}).items()
+                if key in body or key + '-Expanded' in body
+            ]
+            ctx = ReadContext(3)
+            result['readback'] = await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
+            if details:
+                result['readback'] = await _expand_catalog_details(ctx, entity, result['readback'], details)
+                result['readback_details_complete'] = not _has_next_link(result['readback'])
+            if work_instruction:
+                result['instance_id'] = result['readback']['InstanceID']
+                fields = {'name': 'Name', 'revision': 'Revision', 'executionMode': 'ExecutionMode',
+                          'isRevOfRcd': 'IsRevOfRcd', 'prerequisiteTaskList': 'PrerequisiteTaskList'}
+                checks = {field: field in result['readback'] and _catalog_value_matches(result['readback'][field], body[key])
+                          for key, field in fields.items() if key in body}
+                if checks:
+                    result['field_checks'] = checks
+                    if not all(checks.values()):
+                        result['readback_required'] = True
     except ValueError as exc:
         result['readback_error'] = str(exc)
+        if work_instruction:
+            result['readback_required'] = True
     return raw_json(result)
 
 
@@ -334,28 +539,38 @@ async def list_catalog_items(
 @mcp.tool
 async def get_catalog_item(
     entity: DetailEntity, name: str = '', revision: str | None = None, instance_id: str | None = None,
-    include_details: bool = False,
+    include_details: bool = False, detail_fields: list[str] | None = None,
 ) -> str:
-    """读取目录实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。作业指导和任务清单可用include_details展开明细。"""
+    """读取目录实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。include_details 展开已接入的明细，detail_fields 可指定原生集合名。"""
     try:
         _route(entity, 'get')
         ref = reference(name, identifier(instance_id) if instance_id is not None else None, revision)
-        ctx = ReadContext(3 if include_details else 2)
+        ctx = ReadContext(3 if include_details or detail_fields is not None else 2)
         if entity in IDENTITY_ENTITIES:
             if revision is not None:
                 raise ValueError('该管理资料按名称管理。')
-            fields = (*IDENTITY_FIELDS, *IDENTITY_METADATA.values()) if include_details else IDENTITY_FIELDS
-            return raw_json({'entity': entity, 'data': await _identity_record(entity, ref, fields), 'complete': True})
-        data = await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
-        if include_details:
-            field = INSTRUCTION_DETAILS.get(entity)
-            if not field:
+            supported = (*IDENTITY_METADATA.values(), *IDENTITY_CONFIGURATION.get(entity, ()))
+            collections = tuple(IDENTITY_COLLECTIONS.get(entity, {}).values())
+            requested = tuple(dict.fromkeys(detail_fields)) if detail_fields is not None else (
+                tuple(IDENTITY_METADATA.values()) if include_details else ()
+            )
+            if not set(requested) <= {*supported, *collections}:
+                raise ValueError('可读取管理字段为 ' + ', '.join((*supported, *collections)))
+            data = await _identity_record(entity, ref, (*IDENTITY_FIELDS, *(f for f in requested if f in supported)),
+                                          tuple(f for f in requested if f in collections))
+            return raw_json({'entity': entity, 'data': data, 'complete': not _has_next_link(data)})
+        fields = ()
+        if include_details or detail_fields is not None:
+            supported = tuple(DETAIL_COLLECTIONS.get(entity, {}).values())
+            if not supported:
                 raise ValueError('该实体当前未提供明细展开。')
-            base = data
-            data = await ctx.get(entity, identifier(base['InstanceID']), {'$expand': field})
-            if (any(data.get(key) != base.get(key) for key in ('InstanceID', 'Name', 'Revision'))
-                    or not isinstance(data.get(field), list)):
-                raise ValueError('明细展开未核实实体身份或缺少集合。')
+            field = INSTRUCTION_DETAILS.get(entity)
+            fields = tuple(dict.fromkeys(detail_fields)) if detail_fields is not None else ((field,) if field else supported)
+            if not fields or len(fields) > len(supported) or not set(fields) <= set(supported):
+                raise ValueError('可展开明细为 ' + ', '.join(supported))
+        data = await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
+        if fields:
+            data = await _expand_catalog_details(ctx, entity, data, fields)
         return raw_json({'entity': entity, 'data': data, 'complete': not _has_next_link(data)})
     except (ValueError, TypeError) as exc:
         return _error(exc)
@@ -373,10 +588,26 @@ async def get_catalog_contract(
             return await native.get_contract(_native_service(entity), operation, keyed, key_format, schema_name)
         method, path, op, schemas = await _contract(entity, operation, key_format)
         out = {'method': method, 'path': path, 'parameters': op.get('parameters', [])}
+        if operation == 'get' and entity in DETAIL_COLLECTIONS:
+            out['detail_fields'] = list(DETAIL_COLLECTIONS[entity].values())
+        if operation == 'get' and entity in IDENTITY_ENTITIES:
+            out['detail_fields'] = [*IDENTITY_METADATA.values(), *IDENTITY_CONFIGURATION.get(entity, ()),
+                                    *IDENTITY_COLLECTIONS.get(entity, {}).values()]
         if schema_name:
             out['schema'] = schemas[schema_name]
         elif 'requestBody' in op:
             out['schema'] = native.request_body_schema(op, schemas, method, path)
+            if operation in ('create', 'update') and entity in IDENTITY_ENTITIES:
+                allowed = _managed_field_names(entity, creating=operation == 'create')
+                out['writable_fields'] = [
+                    key for key, schema in out['schema'].get('properties', {}).items()
+                    if key.casefold() in allowed and not schema.get('readOnly')
+                ]
+            if operation in ('create', 'update', 'revise') and entity in DELTA_COLLECTIONS:
+                out['delta_fields'] = [
+                    collection + '-Expanded' for collection in DELTA_COLLECTIONS[entity]
+                    if collection + '-Expanded' in out['schema'].get('properties', {})
+                ]
         return raw_json(out)
     except (ValueError, KeyError, TypeError) as exc:
         return _error(exc)
@@ -428,7 +659,7 @@ async def request_catalog_selection_values(
     """读取目录选择值。Products 和 ProductTypes 的普通表单沿用各自既有入口，maintenance=true 使用原生维护表单。"""
     try:
         if entity in IDENTITY_ENTITIES:
-            raise ValueError('该实体仅提供名称和实例ID查询。')
+            raise ValueError('管理目录的选择值请通过关联目录查询。')
         if maintenance:
             return await native.invoke(_native_service(entity), 'selection_values', fields,
                                        selection_values_expression=selection_values_expression)
@@ -451,11 +682,11 @@ async def request_catalog_selection_values(
 
 
 @mcp.tool
-async def create_catalog_item(entity: CatalogCreateEntity, fields: dict) -> str:
+async def create_catalog_item(entity: WritableCatalogEntity, fields: dict) -> str:
     """创建新增目录实体。按现场契约填写字段，版本化实体须提供版本。同名版本系列走专用升版入口。"""
     try:
-        if entity in get_args(IdentityCreatableEntity):
-            _identity_metadata_fields(fields, creating=True)
+        if entity in IDENTITY_ENTITIES:
+            _identity_fields(entity, fields, creating=True)
         else:
             _require_writable_catalog(entity)
         contract = await _contract(entity, 'create')
@@ -466,6 +697,8 @@ async def create_catalog_item(entity: CatalogCreateEntity, fields: dict) -> str:
         if await _find(entity, name):
             raise ValueError('目标名称已存在，请查询现有对象或使用显式升版。')
         method, path, _, _ = contract
+        if entity in IDENTITY_ENTITIES:
+            return await _submit_managed(entity, method, path, body, {'Name': name})
         return await _submit(entity, method, path, body, name=name, revision=revision)
     except (ValueError, KeyError, TypeError) as exc:
         return _error(exc)
@@ -473,19 +706,19 @@ async def create_catalog_item(entity: CatalogCreateEntity, fields: dict) -> str:
 
 @mcp.tool
 async def update_catalog_item(
-    entity: CatalogUpdateEntity, instance_id: str, expected_name: str, fields: dict, expected_revision: str | None = None,
+    entity: WritableCatalogEntity, instance_id: str, expected_name: str, fields: dict, expected_revision: str | None = None,
 ) -> str:
-    """按 ID 和预期名称修改目录。员工、权限、签名及现场设置仅支持描述和备注，按原 ID 核实。"""
+    """按 ID 和预期名称修改目录。员工、权限、签名及现场设置支持各实体已接入的业务字段，按原 ID 回读。"""
     try:
         if entity in IDENTITY_ENTITIES:
-            return await _update_identity_metadata(entity, instance_id, expected_name, fields, expected_revision)
+            return await _update_identity_item(entity, instance_id, expected_name, fields, expected_revision)
         _require_writable_catalog(entity)
         contract = await _contract(entity, 'update')
         body = _body(entity, fields, contract, require_fields=True)
         target = await _target(entity, instance_id, expected_name, expected_revision)
         if any(key.casefold() in {'revision', 'isrevofrcd'} for key in body):
             raise ValueError('升版或 ROR 切换请使用 revise_catalog_item。')
-        await _check_procedure_task_lists(entity, body)
+        await _check_procedure_task_lists(entity, body, target)
         if any(key.casefold() == 'name' for key in body):
             new_name = _nonempty(_value(body, 'name'), 'name')
             if new_name != target['Name'] and await _find(entity, new_name):
@@ -499,13 +732,16 @@ async def update_catalog_item(
 
 @mcp.tool
 async def delete_catalog_item(
-    entity: ExtendedEntity, instance_id: str, expected_name: str, expected_revision: str | None = None,
+    entity: WritableCatalogEntity, instance_id: str, expected_name: str, expected_revision: str | None = None,
 ) -> str:
     """删除新增目录实体的明确实例。标准 BOM 整份删除使用 prepare_bom_change(action=delete)。"""
     try:
-        _require_writable_catalog(entity)
         method, path, _, _ = await _contract(entity, 'delete')
-        await _target(entity, instance_id, expected_name, expected_revision)
+        if entity in IDENTITY_ENTITIES:
+            await _managed_target(entity, instance_id, expected_name, expected_revision)
+        else:
+            _require_writable_catalog(entity)
+            await _target(entity, instance_id, expected_name, expected_revision)
         return await _submit(entity, method, path.format(key=instance_id), None, instance_id=instance_id)
     except (ValueError, KeyError, TypeError) as exc:
         return _error(exc)

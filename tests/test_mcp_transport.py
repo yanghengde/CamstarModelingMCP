@@ -79,9 +79,15 @@ def test_streamable_http_auth_initialize_list_and_call(monkeypatch):
             headers=_headers("integration-secret"),
         )
         assert listed.status_code == 200
-        tool_names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+        listed_tools = {tool["name"]: tool["inputSchema"] for tool in listed.json()["result"]["tools"]}
+        tool_names = listed_tools.keys()
         assert "container_start" in tool_names
         assert "get_mcp_server_status" in tool_names
+        instruction_entities = {"ElectronicProcedures", "TaskLists", "MfgOrderProcedures", "MfgOrderTaskLists"}
+        for name in ("list_catalog_items", "get_catalog_item", "create_catalog_item", "update_catalog_item",
+                     "revise_catalog_item", "delete_catalog_item"):
+            entity_schema = str(listed_tools[name]["properties"]["entity"])
+            assert all(f"'{entity}'" in entity_schema for entity in instruction_entities)
 
         called = client.post(
             "/mcp/",

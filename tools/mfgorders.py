@@ -196,6 +196,8 @@ async def update_mfgorder(
     mfg_line_name: Optional[str] = None,
     reporting_factory_name: Optional[str] = None,
     body_json: Optional[str] = None,
+    pre_production_procedure: dict | None = None,
+    post_production_procedure: dict | None = None,
 ) -> str:
     """Update explicit fields of an existing MfgOrders object using JSON PUT.
     Only key is required; prefer the InstanceID returned by a read tool.
@@ -205,6 +207,7 @@ async def update_mfgorder(
     Collection PATCH is not the ordinary update path. Read back the same
     instance with the corresponding get tool and verify the changed fields.
     A timeout/unknown result requires read-only verification, never a retry.
+    Bind fixed MfgOrderProcedures with pre_production_procedure or post_production_procedure using name and revision.
     """
     if (product_name is None) != (product_revision is None):
         return "Error: 修改 Product 引用须同时明确 product_name 和 product_revision。"
@@ -235,8 +238,15 @@ async def update_mfgorder(
         payload["reportingFactory"] = {"name": reporting_factory_name}
 
     try:
-        payload = build_update_payload("MfgOrders", payload, body_json)
-    except ValueError as exc:
+        bind_procedures = pre_production_procedure is not None or post_production_procedure is not None
+        payload = build_update_payload("MfgOrders", payload, body_json, allow_empty=bind_procedures)
+        if bind_procedures:
+            from tools.catalog_modeling import bind_modeling_procedures
+            await bind_modeling_procedures(payload, 'MfgOrderProcedures', {
+                'preProductionProcedure': pre_production_procedure,
+                'postProductionProcedure': post_production_procedure,
+            })
+    except (ValueError, TypeError, KeyError) as exc:
         return f"❌ {exc}"
 
     return await request("PUT", f"/api/MfgOrders/{key}", body=payload)

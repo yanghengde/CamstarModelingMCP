@@ -14,20 +14,37 @@
 
 每阶段先核对现场 Swagger，再验证 MCP 注册、参数、写入请求和结果回读。真实 MES 写入另用明确的现场样本验收。
 
-## 阶段 1–7 开发进度
+## 七阶段 MCP 接入范围
 
-七个阶段共覆盖 52 类 Modeling 实体。43 类复用现有查询、选择值和写入入口，可升版的对象使用版本入口。其余 9 类新增描述和备注维护，列表提供名称及实例 ID，详情可展开描述和备注。`ReleaseReasons` 保留现有生产原因列表，目录工具提供详情及维护。
+七个阶段共覆盖 52 类 Modeling 实体，复用目录的查询、创建、更新和删除入口。可升版的对象使用版本入口。管理目录列表提供名称和实例 ID，详情可按字段查阅配置。`ReleaseReasons` 保留现有生产原因列表，目录工具提供详情及维护。
 
 | 阶段 | 已接入的范围 |
 |---|---|
-| 1 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists`。可展开明细，按固定版本校验作业指导与任务清单的引用。 |
-| 2 | `Setups`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs`。`SetupAccesses` 支持创建未绑定定义及维护描述与备注。 |
-| 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies`。 |
-| 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。 |
-| 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses`。 |
-| 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 支持描述与备注维护。`ESigMeanings` 也支持创建未绑定定义。 |
-| 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`。 |
+| 1 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists`。支持读取基本及变体明细，按固定版本校验作业指导与任务清单的引用。`update_spec` 支持绑定作业指导，`update_mfgorder` 支持绑定工单生产前和生产后作业指导。 |
+| 2 | `Setups`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs`。日期、周期和吞吐保养清单支持展开及增量提交。`SetupAccesses` 支持创建未绑定定义和维护描述与备注。 |
+| 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies`。支持展开组成员、载具状态原因和工装计划明细，组成员及状态原因可增量提交。 |
+| 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。支持展开并回读发运目的地组成员及标签字段。 |
+| 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses` 支持展开和回读路线步骤或工序覆盖项。`ProductionProcesses` 目录入口已注册，现场列表返回 HTTP 400，依赖名称查询的创建和升版尚未通过验证。 |
+| 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。可展开检查表条目、响应、模板规则和培训组成员，响应集支持增量提交。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 可独立建档、查询、修改和删除。配置项包括员工角色、组成员、角色权限、电子签名规则、现场默认工艺与开工原因等。 |
+| 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`。客户联系人、供应商物料和订单类型发料条件支持明细展开和增量提交。 |
 
-现场 52 份契约已核对。建模请求通过契约校验，真实写入、复杂引用和明细增量、权限改动、现场事务联动仍待验收或单独封装。现有载具、工单、质量和发运事务继续使用各自的业务入口。
+现场 52 份契约已核对。各阶段复用现有目录工具。提交已开放的集合变更后，工具尝试展开实际实例上的对应集合，并标明分页是否完整。现场接口返回空列表的对象仍需非空样本验证，真实 MES 写入、复杂引用和事务联动均需现场验收。
 
-管理类对象按实际实例 ID、当前名称和冻结/锁定状态定位，单次写入后回读原字段。成员与权限授予、登录配置、签名规则、系统连接参数及管理对象删除仍待专用事务和现场验收。
+管理类对象按实际实例 ID、当前名称和冻结/锁定状态定位，单次写入后回读字段。集合写入回读标明分页完整性，逐项变更及生效结果仍待现场验收。口令、令牌、外部连接和身份提供方配置不经过目录表单。
+
+当前 MES 账号对 `RolePermissionses` 的按 ID 详情请求返回权限错误 13369354。目录表单继续使用调用方的 MES 权限，权限配置写入需在有该原生服务权限的环境验收。两类电子签名集合当前查询无可见样本。
+
+### 作业指导和任务清单的独立建模
+
+| 目录实体 | 基本明细 | 固定版本引用 |
+|---|---|---|
+| `ElectronicProcedures` | `eProcedureDetails` | `TaskLists` |
+| `MfgOrderProcedures` | `eProcedureDetails` | `MfgOrderTaskLists` |
+| `TaskLists` | `tasks` | 同类 `prerequisiteTaskList` |
+| `MfgOrderTaskLists` | `tasks` | 同类 `prerequisiteTaskList` |
+
+四类实体使用 `list_catalog_items`、`get_catalog_item`、`count_catalog_items` 和 `request_catalog_selection_values` 查询，使用 `create_catalog_item`、`update_catalog_item`、`revise_catalog_item` 和 `delete_catalog_item` 维护。按名称查询明细时传入版本，或直接传实例 ID。修改、升版和删除先核对原 ID、名称和版本。
+
+创建时传 `name`、`revision`、`executionMode` 和基本明细集合。单条作业指导明细填写 `sequence` 和固定版本 `taskList`。新增任务填写 `name`、`sequence`、`taskType` 和 `minIterations`，字段含义通过 `get_catalog_contract` 查阅。局部修改使用 `tasks-Expanded` 或 `eProcedureDetails-Expanded`，修改或删除已有行须提供行键或索引。用 `detail_fields` 可读取 `EProcedureVariantDetails` 或 `VariantTasks`。现有原生变体引用可按现场契约维护，变体定义创建仍待确认独立契约。
+
+现场 Swagger 已核对四类实体的目录、详情、计数、选择值、创建、更新、升版和删除路由。只读查询接受明细展开，但当前账号看不到可用于写入验收的现有样本。

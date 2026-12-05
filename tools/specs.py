@@ -117,6 +117,7 @@ async def update_spec(
     description: Optional[str] = None,
     status: Optional[int] = None,
     body_json: Optional[str] = None,
+    electronic_procedure: dict | None = None,
 ) -> str:
     """Update explicit fields of an existing Specs object using JSON PUT.
     Only key is required; prefer the InstanceID returned by a read tool.
@@ -126,6 +127,7 @@ async def update_spec(
     Collection PATCH is not the ordinary update path. Read back the same
     instance with the corresponding get tool and verify the changed fields.
     A timeout/unknown result requires read-only verification, never a retry.
+    To bind a fixed ElectronicProcedure, pass electronic_procedure with name and revision.
     Example: update_spec(key="<InstanceID>", body_json='{"allowReprocess":true}').
     """
     payload: dict = {
@@ -139,8 +141,12 @@ async def update_spec(
         payload["status"] = status
 
     try:
-        payload = build_update_payload("Specs", payload, body_json)
-    except ValueError as exc:
+        payload = build_update_payload("Specs", payload, body_json, allow_empty=electronic_procedure is not None)
+        if electronic_procedure is not None:
+            from tools.catalog_modeling import bind_modeling_procedures
+            await bind_modeling_procedures(payload, 'ElectronicProcedures',
+                                           {'electronicProcedure': electronic_procedure})
+    except (ValueError, TypeError, KeyError) as exc:
         return f"❌ {exc}"
 
     return await request("PUT", f"/api/Specs/{key}", body=payload)

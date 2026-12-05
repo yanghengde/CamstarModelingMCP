@@ -154,6 +154,71 @@ def test_instruction_details_expands_original_instance_and_marks_pagination(monk
     assert read.await_args.kwargs['params'] == {'$expand': 'Tasks'}
 
 
+@pytest.mark.parametrize(('entity', 'collection'), [
+    ('TaskLists', 'VariantTasks'), ('DateReqs', 'Checklist'), ('CarrierStatusCodes', 'StatusReasons'),
+    ('PrinterLabelDefinitions', 'LabelTags'), ('ERPRoutes', 'RouteSteps'),
+    ('ResponseSets', 'Responses'), ('Customers', 'CustomerContacts'),
+])
+def test_detail_selection_for_all_stages(monkeypatch, entity, collection):
+    base = {'Name': 'Sample', 'InstanceID': ID, 'Revision': 'A'}
+    read = AsyncMock(side_effect=[
+        json.dumps({'value': [base]}), json.dumps(base), json.dumps({**base, collection: []}),
+    ])
+    monkeypatch.setattr(process_context, 'request', read)
+    revision = 'A' if entity in catalog.REVISIONED else None
+    result = run(catalog.get_catalog_item(entity, name='Sample', revision=revision, detail_fields=[collection]))
+    assert result['complete'] and result['data'][collection] == []
+    assert read.await_args.kwargs['params'] == {'$expand': collection}
+    result = run(catalog.get_catalog_item(entity, instance_id=ID, detail_fields=['Unlisted']))
+    assert result['submission_state'] == 'not_submitted'
+    assert read.await_count == 3
+
+
+def test_delta_update_reads_back_expanded_collection(monkeypatch):
+    fields = {'customerContacts-Expanded': [{'listItemAction': 1}]}
+    operation = {'requestBody': {'content': {'application/json': {'schema': {
+        'type': 'object', 'properties': {'customerContacts-Expanded': {
+            'type': 'array', 'items': {'type': 'object', 'properties': {'listItemAction': {'type': 'integer'}}},
+        }},
+    }}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/Customers/{key}', operation, {})))
+    base = {'InstanceID': ID, 'Name': 'Sample'}
+    read = AsyncMock(side_effect=[
+        json.dumps(base), json.dumps(base), json.dumps({**base, 'CustomerContacts': []}),
+    ])
+    monkeypatch.setattr(process_context, 'request', read)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, 'request', submit)
+    result = run(catalog.update_catalog_item('Customers', ID, 'Sample', fields))
+    assert submit.await_args.kwargs['body'] == fields
+    assert result['readback_details_complete'] and result['readback']['CustomerContacts'] == []
+
+
+def test_spec_and_order_bind_their_own_procedure_catalog(monkeypatch):
+    from tools import mfgorders, specs
+
+    resolve = AsyncMock(return_value={'Name': 'Inspect', 'Revision': 'A', 'InstanceID': ID})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    spec_submit = AsyncMock(return_value='{}')
+    order_submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(specs, 'request', spec_submit)
+    monkeypatch.setattr(mfgorders, 'request', order_submit)
+    ref = {'name': 'Inspect', 'revision': 'A'}
+    run(specs.update_spec(ID, electronic_procedure=ref))
+    run(mfgorders.update_mfgorder(ID, pre_production_procedure=ref, post_production_procedure=ref))
+    expected = {**ref, 'instanceId': ID, 'useROR': False}
+    assert spec_submit.await_args.kwargs['body'] == {'electronicProcedure': expected}
+    assert order_submit.await_args.kwargs['body'] == {
+        'preProductionProcedure': expected, 'postProductionProcedure': expected,
+    }
+    assert [call.args[0] for call in resolve.await_args_list] == [
+        'ElectronicProcedures', 'MfgOrderProcedures', 'MfgOrderProcedures',
+    ]
+    result = asyncio.run(specs.update_spec(ID, electronic_procedure={'name': 'Inspect'}))
+    assert 'revision' in result
+    spec_submit.assert_awaited_once()
+
+
 @pytest.mark.parametrize(('entity', 'revisioned'), [
     ('ElectronicProcedures', True), ('DateReqs', True), ('ToolPlans', False), ('PrinterLabelDefinitions', True),
     ('ERPRoutes', True), ('ChecklistTemplates', True), ('Customers', False),
@@ -165,7 +230,73 @@ def test_seven_stage_entities_use_existing_catalog_routes(entity, revisioned):
     assert entity in catalog.WRITABLE_CATALOG_ENTITIES
 
 
-def test_identity_catalog_projects_server_rows_and_blocks_generic_writes(monkeypatch):
+@pytest.mark.parametrize(('entity', 'recipient', 'collection', 'row'), [
+    ('ElectronicProcedures', 'TaskLists', 'eProcedureDetails',
+     {'sequence': 1, 'taskList': {'name': 'Preflight', 'revision': 'A'}}),
+    ('MfgOrderProcedures', 'MfgOrderTaskLists', 'eProcedureDetails',
+     {'sequence': 1, 'taskList': {'name': 'Preflight', 'revision': 'A'}}),
+    ('TaskLists', 'TaskLists', 'tasks', {'name': 'Check', 'sequence': 1, 'taskType': 1, 'minIterations': 1}),
+    ('MfgOrderTaskLists', 'MfgOrderTaskLists', 'tasks',
+     {'name': 'Check', 'sequence': 1, 'taskType': 1, 'minIterations': 1}),
+])
+def test_work_instruction_create_validates_details_and_targets_correct_catalog(monkeypatch, entity, recipient,
+                                                                              collection, row):
+    string = {'type': 'string'}
+    integer = {'type': 'integer'}
+    row_fields = {'sequence': integer, 'name': string, 'minIterations': integer, 'taskType': integer,
+                  'taskList': {'type': 'object', 'properties': {'name': string, 'revision': string}}}
+    ref = {'$ref': '#/components/schemas/Detail'}
+    delta = collection + '-Expanded'
+    required = ['sequence', 'taskList'] if collection == 'eProcedureDetails' else [
+        'name', 'sequence', 'taskType', 'minIterations',
+    ]
+    schema = {'type': 'object', 'required': ['name', 'revision', 'executionMode', collection, delta], 'properties': {
+        'name': string, 'revision': string, 'executionMode': integer, collection: {'type': 'array', 'items': ref},
+        delta: {'type': 'array', 'items': {'type': 'object', 'properties': {'value': ref, 'listItemAction': string}}},
+        'prerequisiteTaskList': row_fields['taskList'],
+    }}
+    schemas = {'Detail': {'type': 'object', 'required': required, 'properties': row_fields}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('POST', '/api/' + entity, op, schemas)))
+    monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
+    resolve = AsyncMock(return_value={'Name': 'Preflight', 'Revision': 'A', 'InstanceID': ID})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    fields = {'name': 'Sample', 'revision': 'A', 'executionMode': 1, delta: [{'listItemAction': 'add', 'value': row}]}
+    if collection == 'tasks':
+        fields['prerequisiteTaskList'] = {'name': 'Preflight', 'revision': 'A'}
+    run(catalog.create_catalog_item(entity, fields))
+    assert submit.await_args.args[:3] == (entity, 'POST', '/api/' + entity)
+    ref = {'name': 'Preflight', 'revision': 'A', 'instanceId': ID, 'useROR': False}
+    body = submit.await_args.args[3]
+    assert (body['prerequisiteTaskList'] if collection == 'tasks' else body[delta][0]['value']['taskList']) == ref
+    assert resolve.await_args.args[0] == recipient
+    result = run(catalog.create_catalog_item(entity, {**fields, delta: [
+        {'listItemAction': 'add', 'value': {'sequence': 1}},
+    ]}))
+    assert result['submission_state'] == 'not_submitted'
+    submit.assert_awaited_once()
+
+
+def test_task_list_prevents_direct_self_reference(monkeypatch):
+    resolve = AsyncMock(return_value={'Name': 'Check', 'Revision': 'A', 'InstanceID': ID})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    with pytest.raises(ValueError, match='自身'):
+        asyncio.run(catalog._check_procedure_task_lists('TaskLists', {
+            'prerequisiteTaskList': {'name': 'Check', 'revision': 'A'},
+        }, {'Name': 'Check', 'Revision': 'A', 'InstanceID': ID}))
+
+
+def test_procedure_write_timeout_is_unknown_without_second_submission(monkeypatch):
+    write = AsyncMock(return_value='❌ Request timed out')
+    monkeypatch.setattr(catalog, 'request', write)
+    result = run(catalog._submit('ElectronicProcedures', 'PUT', f'/api/ElectronicProcedures/{ID}', {}, instance_id=ID))
+    assert result['submission_state'] == 'unknown' and result['readback_required']
+    write.assert_awaited_once()
+
+
+def test_identity_catalog_projects_server_rows_and_blocks_sensitive_fields(monkeypatch):
     row = {'Name': 'Operator', 'InstanceID': ID, 'Password': 'not-for-display'}
     read = AsyncMock(side_effect=[json.dumps({'value': [row]}), json.dumps(row)])
     monkeypatch.setattr(process_context, 'request', read)
@@ -175,11 +306,11 @@ def test_identity_catalog_projects_server_rows_and_blocks_generic_writes(monkeyp
     result = run(catalog.get_catalog_item('Employees', instance_id=ID))
     assert listed['rows'] == [result['data']] == [{'Name': 'Operator', 'InstanceID': ID}]
     assert all(call.kwargs['params']['$select'] == 'InstanceID,Name' for call in read.await_args_list)
-    for call in (catalog.create_catalog_item('RolePermissionses', {'name': 'Role'}),
+    for call in (catalog.create_catalog_item('Employees', {'name': 'Operator', 'docManagerPassword': 'test'}),
                  catalog.update_catalog_item('ESigRequirements', ID, 'Sign', {'name': 'New'}),
-                 catalog.update_catalog_item('Roles', ID, 'Role', {'permissions': []}),
-                 catalog.update_catalog_item('ShopFloorSettingses', ID, 'Settings', {'aiServerToken': 'test'}),
-                 catalog.delete_catalog_item('SetupAccesses', ID, 'Setup')):
+                 catalog.update_catalog_item('Roles', ID, 'Role', {'employeeLoginInfo': {}}),
+                 catalog.update_catalog_item('ShopFloorSettingses', ID, 'Settings', {'owner': {}}),
+                 catalog.update_catalog_item('ShopFloorSettingses', ID, 'Settings', {'aiServerToken': 'test'})):
         assert run(call)['submission_state'] == 'not_submitted'
     contract.assert_not_awaited()
 
@@ -215,7 +346,46 @@ def test_identity_definition_create_allows_only_name_description_and_notes(monke
     monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('POST', '/api/ESigMeanings', operation, {})))
     monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
     submit = AsyncMock(return_value='{}')
-    monkeypatch.setattr(catalog, '_submit', submit)
+    monkeypatch.setattr(catalog, '_submit_managed', submit)
     assert run(catalog.create_catalog_item('ESigMeanings', {'name': 'Review', 'notes': 'Reviewed'})) == {}
     assert run(catalog.create_catalog_item('ESigMeanings', {'name': 'Review', 'eSigReqDetails': []}))['submission_state'] == 'not_submitted'
     submit.assert_awaited_once()
+
+
+def test_role_permissions_write_reads_configuration_without_nested_credentials(monkeypatch):
+    schema = {'type': 'object', 'properties': {
+        'name': {'type': 'string'}, 'permissions': {'type': 'array', 'items': {
+            'type': 'object', 'properties': {'name': {'type': 'string'}, 'permissionType': {'type': 'integer'}},
+        }},
+    }}
+    operation = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/Roles/{key}', operation, {})))
+    base = {'Name': 'Review', 'InstanceID': ID, 'IsFrozen': False, 'InstanceLocked': False}
+    read = AsyncMock(side_effect=[json.dumps(base), json.dumps({
+        **base, 'Permissions': [{'Name': 'Sample', 'PermissionType': 1, 'Password': 'hidden'}],
+    })])
+    monkeypatch.setattr(process_context, 'request', read)
+    write = AsyncMock(return_value='✅ PUT succeeded (HTTP 204, empty body).')
+    monkeypatch.setattr(catalog, 'request', write)
+    result = run(catalog.update_catalog_item('Roles', ID, 'Review', {
+        'permissions': [{'name': 'Sample', 'permissionType': 1}],
+    }))
+    assert result['submission_state'] == 'acknowledged'
+    assert result['readback_details_complete'] and not result['verified']
+    assert result['readback']['Permissions'] == [{'Name': 'Sample', 'PermissionType': 1}]
+    assert read.await_args.kwargs['params'] == {
+        '$select': 'InstanceID,Name,Permissions', '$expand': 'Permissions',
+    }
+    write.assert_awaited_once()
+
+
+def test_managed_delete_skips_submission_for_locked_instance(monkeypatch):
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('DELETE', '/api/EmployeeGroups/{key}', {}, {})))
+    read = AsyncMock(return_value=json.dumps({
+        'Name': 'Group', 'InstanceID': ID, 'IsFrozen': False, 'InstanceLocked': True,
+    }))
+    monkeypatch.setattr(process_context, 'request', read)
+    write = AsyncMock()
+    monkeypatch.setattr(catalog, 'request', write)
+    assert run(catalog.delete_catalog_item('EmployeeGroups', ID, 'Group'))['submission_state'] == 'not_submitted'
+    write.assert_not_awaited()
