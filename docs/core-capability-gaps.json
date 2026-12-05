@@ -148,8 +148,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "模式1支持首次完整单件序列投料。模式2/3/4支持批量容器、批号或库存点投料，含部分量、补投及按原生历史核实的退料后补投。模式5支持数量投料、退料后补投及受限的首次完整双单位或替代料投料。",
-      "missing": "模式1退料后补投，以及替代料与双单位、部分量或来源追踪的组合仍未接入。模式2/3/4退料后补投待现场写入验收；带来源退料的发起能力见G05。外部库存由现场系统核对。",
+      "current": "模式1支持完整单件序列投料及全退后补投。模式1–4支持追溯来源与允许的替代料；模式5支持替代料与部分量或首次完整双单位。退料后按原生历史核对净额。",
+      "missing": "扩展写入待现场验收。来源模式双单位和双单位部分量仍未开放。带来源退料的边界见G05。外部库存由现场系统核对。",
       "contracts": [
         "Shopfloor/ComponentIssue",
         "Modeling/BOMs"
@@ -162,7 +162,7 @@
         "tools/component_issue_bulk_receipts.py",
         "tools/component_return_balance.py"
       ],
-      "next_step": "使用可追溯的现场样本逐项验收新增模式、双单位和替代料，再扩展退料后补投等组合。"
+      "next_step": "使用隔离样本逐项验收模式1全退后补投、替代料组合及对应原生历史。"
     },
     {
       "id": "G05",
@@ -172,8 +172,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "支持模式5原生退料和替换。ComponentDistribute 已接入一源多目标只读预检，核对各目标需求与来源总量。",
-      "missing": "ComponentDistribute 已确认有原生目标明细契约，正式执行和逐目标历史归因仍未接入。带来源或替代料实际历史的退换料仍缺写入契约与验收。",
+      "current": "可按原凭证准备模式1–5单笔退料及模式5替换。来源退料和模式5实际替代料退料须通过原生预检，回执区分原来源与 MES 记录的退回去向。ComponentDistribute 已接入一源多目标只读预检。",
+      "missing": "扩展退料写入待现场验收。指定退回库位、带来源的替换及已投替代料的替换仍未接入。ComponentDistribute 正式执行及逐目标历史归因仍未接入。",
       "contracts": [
         "Shopfloor/ComponentRemove",
         "Shopfloor/ComponentReplace",

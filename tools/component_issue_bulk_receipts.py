@@ -27,12 +27,14 @@ async def receipt(report, *, marker_prefix='Codex bulk '):
         if mode in EXTERNAL_SOURCE_TYPES:
             rebuilt = build_external_issue(before['requirement'], line['actualQtyIssued'], mode,
                                            before.get('external_lot'), before.get('external_stock_point'),
-                                           before.get('difference_reason'), return_evidence=before.get('return_evidence'))
+                                           before.get('difference_reason'), return_evidence=before.get('return_evidence'),
+                                           substitution=before.get('substitution'))
         else:
             base, _ = build_preview(before['target_status']['data']['ContainerStatusDetails'],
                 before['source_status']['data']['ContainerStatusDetails'], before['requirement'],
                 before['source_balance'], before['current_children'], line['actualQtyIssued'],
-                before.get('difference_reason'), issue_control=mode, return_evidence=before.get('return_evidence'))
+                before.get('difference_reason'), issue_control=mode, return_evidence=before.get('return_evidence'),
+                substitution=before.get('substitution'))
             rebuilt = derived_request(base)
         if body != {**rebuilt, 'comments': marker}:
             raise ValueError('Request does not match the native single-source contract.')
@@ -41,10 +43,12 @@ async def receipt(report, *, marker_prefix='Codex bulk '):
         source = identifier(actual['fromContainer']['instanceId']) if 'fromContainer' in actual else None
         source_type = (EXTERNAL_SOURCE_TYPES if mode in EXTERNAL_SOURCE_TYPES else SOURCE_TYPES)[mode][2]
         product = identifier(line['product']['instanceId']); unit = identifier(line['uom']['instanceId'])
+        actual_product = identifier(actual['product']['instanceId'])
+        substitution = actual.get('substitutionReason')
         material = identifier(line['bomLineItem']['instanceId']); qty = number(actual['qtyIssued'])
         reason = line.get('issueDifferenceReason')
         reason_column = ',IssueDifferenceReasonId ' if reason else ' '
-        check_reversal = mode != 2 or reason is not None or before.get('return_evidence') is not None
+        check_reversal = mode != 2 or reason is not None or substitution is not None or before.get('return_evidence') is not None
         context = before['target_status']['data']['ContainerStatusDetails']
         spec = identifier(reference(context['Spec'], revisioned=True)['instanceId'])
         operation = identifier(reference(context['Operation'])['instanceId'])
@@ -81,12 +85,14 @@ async def receipt(report, *, marker_prefix='Codex bulk '):
                 or header.get('IntegrationTxnId') != main_id or header.get('HistoryId') != target):
             raise ValueError('The history header is not linked to the same transaction.')
         row = await one('IssueActualsHistory', 'SELECT TOP 2 IssueActualsHistoryId,CDOTypeId,IssueHistoryDetailId,TxnId,HistoryId,'
-            'ToContainerId,FromContainerId,FromLot,FromStockPoint,ProductId,Qty,Qty2' + reason_column +
+            'ToContainerId,FromContainerId,FromLot,FromStockPoint,ProductId,Qty,Qty2'
+            + (',SubstitutionReasonId' if substitution else '') + reason_column +
             f"FROM IssueActualsHistory WHERE TxnId='{txn}'")
         actual_id = identifier(row.get('IssueActualsHistoryId'))
         if (number(row.get('CDOTypeId')) != source_type or row.get('IssueHistoryDetailId') != detail_id
                 or row.get('TxnId') != txn or row.get('HistoryId') != target or row.get('ToContainerId') != target
-                or row.get('ProductId') != product
+                or row.get('ProductId') != actual_product
+                or substitution and row.get('SubstitutionReasonId') != substitution['instanceId']
                 or number(row.get('Qty')) != qty or number(row.get('Qty2')) != 0
                 or any(key not in row or (None if row[key] == '' else row[key]) != expected for key, expected in
                        (('FromContainerId', source), ('FromLot', actual.get('fromLot')),
@@ -113,6 +119,8 @@ async def planned_receipt(payload):
     before = {'target_status': {'data': {'ContainerStatusDetails': snap['context']}}}
     if snap.get('return_evidence') is not None:
         before['return_evidence'] = snap['return_evidence']
+    if snap.get('substitution'):
+        before['substitution'] = snap['substitution']
     if issue_mode(snap) in EXTERNAL_SOURCE_TYPES:
         args = snap['arguments']
         before.update(requirement={'complete': True, 'status': 'matched', 'data': {

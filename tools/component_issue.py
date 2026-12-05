@@ -116,7 +116,7 @@ async def get_component_issue_history(container_name: str, container_instance_id
 async def get_component_requirement(container_name: str, object_name: str,
                                      container_instance_id: str | None = None,
                                      include_return_balance: bool = False) -> str:
-    """只读查询单条物料需求。include_return_balance 可核对模式2–5需求行的原生发料、退料净额及原凭证余额。"""
+    """只读查询单条物料需求。include_return_balance 可核对模式1–5需求行的原生发料、退料净额及原凭证余额。"""
     out = {'source': 'Query/ComponentIssueInquiry', 'complete': False, 'status': 'unknown',
            'note': '单条需求匹配，不是全部需求或本次实际消耗；QtyIssued 为累计量。'}
     if not container_name.strip() or not object_name.strip() or (container_instance_id is not None and not container_instance_id.strip()):

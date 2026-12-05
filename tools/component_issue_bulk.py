@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from tools import mcp
 from tools.boms import encode
 from tools.component_issue import get_component_requirement
-from tools.component_issue_payload import EXTERNAL_SOURCE_TYPES, reference, quantity
+from tools.component_issue_payload import EXTERNAL_SOURCE_TYPES, apply_substitution, reference, quantity
 from tools.component_issue_receipts import identifier, number
 from tools.container_inquiry import get_container_details
 from tools.modeling_details import raw_json, _has_next_link
@@ -33,7 +33,7 @@ def checked_status(result, name, explicit_id=None):
 
 
 def build_preview(target, source, requirement, source_balance, children, qty, reason=None, *,
-                  for_reason_selection=False, issue_control=2, return_evidence=None):
+                  for_reason_selection=False, issue_control=2, return_evidence=None, substitution=None):
     """Check one increment against the current demand and one leaf source."""
     requested = quantity(qty)
     if requested <= 0:
@@ -45,14 +45,14 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
     if requirement.get('complete') is not True or requirement.get('status') != 'matched' or _has_next_link(requirement):
         raise ValueError('未取得完整单条物料需求。')
     data = requirement['data']; row = data['IssueDetails']
-    if reference(data['ParentContainer']) != target_ref or data.get('ObjectName') != source_ref['name']:
+    product = reference(row['Product'], revisioned=True)
+    selector = product['name'] if substitution else source_ref['name']
+    if reference(data['ParentContainer']) != target_ref or data.get('ObjectName') != selector:
         raise ValueError('需求必须通过明确来源容器匹配到当前目标。')
     if issue_control not in SOURCE_TYPES or type(row.get('IssueControl')) is not int or row['IssueControl'] != issue_control:
         raise ValueError('需求行的实际发料模式与所请求的来源事务不同。')
     required = quantity(row.get('QtyRequired'))
     from tools.component_return_balance import effective_issued
-    if issue_control == 1 and (row.get('RemovalHistoryDetails') or return_evidence is not None):
-        raise ValueError('序列容器退料后补投尚未开放。')
     issued = effective_issued(row, return_evidence)
     remaining = quantity(row.get('NetQtyRequired'))
     if remaining != required - issued or quantity(row.get('ActualQtyIssued')) != 0 or requested > remaining:
@@ -64,9 +64,10 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
     if (type(row.get('ValidateQtyDifference')) is not bool
             or any(quantity(row.get(k)) != 0 for k in ('Qty2Required', 'NetQty2Required', 'Qty2Issued', 'ActualQty2Issued'))):
         raise ValueError('未知差异规则或第二数量超出当前来源预览范围。')
-    product = reference(row['Product'], revisioned=True)
-    if reference(source.get('Product'), revisioned=True) != product:
-        raise ValueError('来源产品身份/固定版本与需求不匹配，不推断替代关系。')
+    actual = {'product': product, 'toContainer': target_ref, 'qtyIssued': qty, 'qty2Issued': 0}
+    apply_substitution(row, actual, substitution)
+    if reference(source.get('Product'), revisioned=True) != actual['product']:
+        raise ValueError('来源产品固定版本须匹配原物料或明确选定的替代料。')
     line = reference(row['BOMLineItem'], parent=True)
     order = reference(target.get('MfgOrder'))
     if line['parent']['instanceId'] != order['instanceId']:
@@ -78,7 +79,7 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
     reference(target.get('Operation')); reference(target.get('Step'))
     balance = source_balance
     if (balance.get('ContainerId') != source_ref['instanceId'] or balance.get('ContainerName') != source_ref['name']
-            or balance.get('ProductId') != product['instanceId'] or balance.get('UOMId') != unit['instanceId']
+            or balance.get('ProductId') != actual['product']['instanceId'] or balance.get('UOMId') != unit['instanceId']
             or isinstance(balance.get('Status'), bool) or balance.get('Status') not in (1, '1')):
         raise ValueError('来源余额与状态/产品/单位身份不一致。')
     available = number(balance.get('Qty'))
@@ -94,7 +95,7 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
     if issue_control == 1:
         from tools.production_reporting import sql_boolean
         if requested != 1 or required != 1 or issued != 0 or available != 1:
-            raise ValueError('模式1限首次完整的单件需求及单件序列来源。')
+            raise ValueError('模式1限完整单件需求及单件序列来源，补投须先核实原发料已全退。')
         if (number(balance.get('CurrentHoldCount')) != 0 or sql_boolean(balance.get('isCarrier'), '序列来源载具状态')
                 or any(k not in balance or balance[k] not in (None, '') for k in
                        ('CarrierId', 'isTrackedCarrierId', 'IssuedToContainerId', 'ActivityWorkflowStatusId'))):
@@ -102,9 +103,9 @@ def build_preview(target, source, requirement, source_balance, children, qty, re
     body = {'container': target_ref, 'preventOverIssue': True, 'serviceDetails': [{
         'bomLineItem': line, 'product': product, 'uom': unit, 'issueControl': issue_control,
         'qtyRequired': row['QtyRequired'], 'actualQtyIssued': qty, 'actualQty2Issued': 0,
-        'actuals': [{'product': product, 'toContainer': target_ref, 'qtyIssued': qty, 'qty2Issued': 0}]}],
+        'actuals': [actual]}],
         'issueActualDetails': [{'bomLineItem': line, 'fromContainer': source_ref, 'toContainer': target_ref,
-                                'product': product, 'qtyIssued': qty, 'qty2Issued': 0}]}
+                                'product': actual['product'], 'qtyIssued': qty, 'qty2Issued': 0}]}
     if reason is not None:
         line = body['serviceDetails'][0]
         line['issueDifferenceReason'] = reference(reason)
@@ -179,6 +180,8 @@ def verify_echo(data, body):
                     raise ValueError('原生派生实际类型或来源回显不匹配。')
                 if 'issueDifferenceReason' in planned and reference(child.get('IssueDifferenceReason')) != planned['issueDifferenceReason']:
                     raise ValueError('批量来源实际明细的差异原因回显不匹配。')
+                if 'substitutionReason' in planned and reference(child.get('SubstitutionReason')) != planned['substitutionReason']:
+                    raise ValueError('来源实际明细的替代原因未按原计划回显。')
                 if expected['issueControl'] in EXTERNAL_SOURCE_TYPES:
                     subtype = EXTERNAL_SOURCE_TYPES[expected['issueControl']][1]
                     if number(child.get('CDOTypeId')) != subtype:
@@ -200,7 +203,7 @@ def verify_echo(data, body):
 
 async def preview_source_issue(container_name, source_container_name, product_name, product_revision, qty,
                                container_instance_id, source_container_instance_id, verify_serialization,
-                               issue_difference_reason, issue_control):
+                               issue_difference_reason, issue_control, substitution=None):
     out = {'executable': False, 'complete': False, 'submitted': False, 'issue_control': issue_control,
            'source_checks_passed': False, 'serialization_verified': False,
            'blockers': ['来源冻结、现场可消费性及其他业务规则未验收。',
@@ -222,7 +225,8 @@ async def preview_source_issue(container_name, source_container_name, product_na
         source, source_ref = checked_status(source_result, source_container_name.strip(), source_container_instance_id)
         if source_ref['instanceId'] == target_ref['instanceId']:
             raise ValueError('来源不能是目标自身。')
-        requirement = json.loads(await get_component_requirement(target_ref['name'], source_ref['name'], target_ref['instanceId']))
+        selector = product_name.strip() if substitution else source_ref['name']
+        requirement = json.loads(await get_component_requirement(target_ref['name'], selector, target_ref['instanceId']))
         out.update(target_status=target_result, source_status=source_result, requirement=requirement)
         sid = identifier(source_ref['instanceId'])
         async def rows(query):
@@ -253,12 +257,12 @@ async def preview_source_issue(container_name, source_container_name, product_na
         children = await rows(f"SELECT TOP 1 ContainerId FROM Container WHERE ParentContainerId='{sid}'")
         out.update(source_balance=balances[0], current_children=children)
         from tools.component_return_balance import demand_return_evidence
-        evidence = await demand_return_evidence(requirement) if issue_control == 2 else None
+        evidence = await demand_return_evidence(requirement)
         if evidence is not None:
             out['return_evidence'] = evidence
         preview_inputs = (target, source, requirement, balances[0], children, qty)
         body, balance = build_preview(*preview_inputs, for_reason_selection=True, issue_control=issue_control,
-                                      return_evidence=evidence)
+                                      return_evidence=evidence, substitution=substitution)
         body = derived_request(body)
         product = body['serviceDetails'][0]['product']
         if product['name'] != product_name.strip() or product['revision'] != product_revision.strip():
@@ -272,7 +276,8 @@ async def preview_source_issue(container_name, source_container_name, product_na
             if not reason_name:
                 return
             reason = choose(choices, reason_name)
-            with_reason, _ = build_preview(*preview_inputs, reason, issue_control=issue_control, return_evidence=evidence)
+            with_reason, _ = build_preview(*preview_inputs, reason, issue_control=issue_control, return_evidence=evidence,
+                                           substitution=substitution)
             body = derived_request(with_reason)
             out['difference_reason'] = reason
         elif reason_name:
@@ -299,10 +304,16 @@ async def preview_source_issue(container_name, source_container_name, product_na
 async def preview_bulk_component_issue(container_name: str, source_container_name: str, product_name: str,
         product_revision: str, qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)],
         container_instance_id: str | None = None, source_container_instance_id: str | None = None,
-        verify_serialization: bool = False, issue_difference_reason: str = '') -> str:
+        verify_serialization: bool = False, issue_difference_reason: str = '',
+        substitute_product_name: str = '', substitute_product_revision: str = '', substitution_reason: str = '') -> str:
     """模式2单来源预览。部分量可查询差异原因，退料后补投核对原生发退料净额。正式单次计划使用prepare_bulk_component_issue。"""
-    return await preview_source_issue(container_name, source_container_name, product_name, product_revision, qty,
-        container_instance_id, source_container_instance_id, verify_serialization, issue_difference_reason, 2)
+    from tools.component_issue_plans import resolve_substitution
+    try:
+        selected = await resolve_substitution(substitute_product_name, substitute_product_revision, substitution_reason)
+        return await preview_source_issue(container_name, source_container_name, product_name, product_revision, qty,
+            container_instance_id, source_container_instance_id, verify_serialization, issue_difference_reason, 2, selected)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        return encode({'complete': False, 'submitted': False, 'error': str(exc)})
 
 
 class DistributionTarget(BaseModel):

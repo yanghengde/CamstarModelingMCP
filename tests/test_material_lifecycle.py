@@ -126,6 +126,54 @@ def test_removal_receipt_binds_original_actual_and_native_quantities(monkeypatch
     assert not asyncio.run(correction.correction_receipt(payload))['verified_success']
 
 
+def test_tracked_removal_verifies_original_source_and_reports_native_destination(monkeypatch):
+    mid, txn, hid, rid, original_txn = map(key, '56789')
+    marker = 'Codex issue ' + 'b' * 32
+    source = {'FromContainerId': '', 'FromBatchId': '', 'FromLot': 'L17', 'FromStockPoint': 'Store-A'}
+    req = requirement()
+    req['data']['IssueDetails']['IssueControl'] = 3
+    status = {'Container': ref('C', C), 'MfgOrder': ref('Order', W), 'Spec': ref('Spec', S, Revision='A'),
+              'Step': ref('Step', S), 'Operation': ref('Op', F), 'Status': 1, 'InProcess': True, 'InRework': False}
+    row = req['data']['IssueDetails']
+    row['BOMLineItem']['Parent'] = status['MfgOrder']
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=(status, C)))
+    monkeypatch.setattr(correction, 'get_component_requirement', AsyncMock(return_value=json.dumps(req)))
+    balance = {'net_issued': str(row['QtyRequired'] - row['NetQtyRequired']), 'actuals': [
+        {'actual_id': A, 'issued': '3', 'available': '3', 'source': source, 'txn': original_txn}]}
+    monkeypatch.setattr(correction, 'history_balance', AsyncMock(return_value=balance))
+    monkeypatch.setattr(correction, 'reason', AsyncMock(return_value={'Name': 'Reason', 'InstanceID': F}))
+    monkeypatch.setattr(correction, 'native_contract', AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(correction, 'normalize_modeling_payload', lambda service, body, *a, **k: body)
+    preview = {'Container': ref('C', C), 'ProcessESignatures': 'true', 'ServiceDetails': [{
+        'IssueActualHistory': {'InstanceId': A}, 'IssueControl': '3', 'Product': ref('Part', P),
+        'RemovalDetail': {'IssueActualHistory': {'InstanceId': A}, 'IssueControl': '3', 'Product': ref('Part', P),
+                          'UOM': row['UOM'], 'QtyRemoved': '3', 'Qty2Removed': '0',
+                          'RemovalReason': ref('Reason', F), 'RemoveAllQty': 'false'}}]}
+    preview_request = AsyncMock(side_effect=lambda *a, **k: json.dumps({'data': preview}))
+    monkeypatch.setattr(correction, 'request', preview_request)
+    snap = asyncio.run(correction.correction_snapshot('remove', 'C', row['Product']['Name'],
+        row['Product']['Revision'], A, 3, 'Reason', C))
+    assert snap['original_source'] == source and snap['issue_control'] == 3
+    assert preview_request.call_args.kwargs['params']['execute'] == 'false'
+    preview['ServiceDetails'][0]['RemovalDetail']['IssueActualHistory']['InstanceId'] = B
+    with pytest.raises(ValueError, match='原发料凭证'):
+        asyncio.run(correction.verify_tracked_remove_preview(snap['body']))
+    head = {'HistoryMainlineId': mid, 'TxnId': txn, 'ContainerId': C, 'Comments': marker,
+            'TxnTypeName': 'ComponentRemove', 'TxnServiceName': 'ComponentRemove', 'ReversalStatus': '1'}
+    header = {'ComponentRemoveHistoryId': hid, 'HistoryMainlineId': mid}
+    removed = {'RemoveHistoryDetailId': rid, 'ComponentRemoveHistoryId': hid, 'IssueActualsHistoryId': A,
+               'ProductId': P, 'UOMId': U, 'IssueControl': '3', 'QtyRemoved': '3', 'Qty2Removed': '0',
+               'TxnId': txn, 'RemovalReasonId': F, 'DestinationStockPoint': 'Store-B'}
+    origin = {**source, 'IssueActualsHistoryId': A, 'ProductId': P, 'ToContainerId': C, 'TxnId': original_txn}
+    monkeypatch.setattr(production, 'query_rows', AsyncMock(side_effect=[
+        [head], [header], [removed], [origin], [head], [header], [removed], [{**origin, 'FromLot': 'Wrong'}]]))
+    payload = {'marker': marker, 'snapshot': snap}
+    receipt = asyncio.run(correction.correction_receipt(payload))
+    assert receipt['verified_success'] and receipt['original_issue_source']['FromLot'] == 'L17'
+    assert receipt['native_return_destination']['DestinationStockPoint'] == 'Store-B'
+    assert not asyncio.run(correction.correction_receipt(payload))['verified_success']
+
+
 @pytest.mark.parametrize('action,service', life.SERVICES.items())
 def test_lifecycle_uses_station_executor_and_native_receipt(monkeypatch, tmp_path, action, service):
     monkeypatch.setattr(production, 'PLAN_DB', tmp_path / 'production.sqlite')

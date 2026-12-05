@@ -51,9 +51,13 @@ def choose(values, name):
 async def get_component_issue_difference_reasons(container_name: str, product_name: str, product_revision: str,
                                                 qty: float, container_instance_id: str | None = None,
                                                 external_lot: str | None = None,
-                                                external_stock_point: str | None = None) -> str:
-    """只读查询模式3/4/5部分投料或补投的差异原因。若对应批号或库存点投料，传入同一明确外部来源。要求固定产品版本，qty须小于原需求且不超净剩余。"""
+                                                external_stock_point: str | None = None,
+                                                substitute_product_name: str = '', substitute_product_revision: str = '',
+                                                substitution_reason: str = '') -> str:
+    """只读查询模式3/4/5部分投料或补投的差异原因。使用与计划相同的外部来源及固定版本替代料，qty须小于原需求且不超净剩余。"""
     try:
+        from tools.component_issue_plans import resolve_substitution
+        substitution = await resolve_substitution(substitute_product_name, substitute_product_revision, substitution_reason)
         if not all(isinstance(v, str) and v.strip() for v in (container_name, product_name, product_revision)):
             raise ValueError('Container and explicit product revision are required.')
         req = json.loads(await get_component_requirement(container_name, product_name, container_instance_id))
@@ -64,14 +68,14 @@ async def get_component_issue_difference_reasons(container_name: str, product_na
                 raise ValueError('完整首次投料无需差异原因。')
             body = build_external_issue(req, qty, 3 if external_lot is not None else 4, external_lot,
                                         external_stock_point, selection_only=True,
-                                        return_evidence=await demand_return_evidence(req))
+                                        return_evidence=await demand_return_evidence(req), substitution=substitution)
         else:
             from tools.component_return_balance import history_balance
             evidence = await history_balance(req) if detail.get('RemovalHistoryDetails') else None
-            body = reason_selection_body(req, qty, evidence)
+            body = reason_selection_body(req, qty, evidence, substitution=substitution)
         product = body['serviceDetails'][0]['product']
         if product['name'] != product_name.strip() or product['revision'] != product_revision.strip():
-            raise ValueError('Product revision mismatch or substitution is unsupported.')
+            raise ValueError('原需求产品或固定版本与明确输入不一致。')
         return encode({'complete': True, 'source': 'ComponentIssue/RequestSelectionValues',
                        'reasons': await select_for_request(body),
                        'auto_selected': False, 'submitted': False})

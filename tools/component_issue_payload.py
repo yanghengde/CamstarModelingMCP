@@ -46,6 +46,19 @@ def reference(value, revisioned=False, parent=False):
     return out
 
 
+def apply_substitution(row, actual, substitution):
+    if substitution is None:
+        return
+    if (row.get('AllowSubstitution') is not True or _has_next_link(row)
+            or not isinstance(row.get('ProductSubstitutes'), list)):
+        raise ValueError('需求未允许替代，或可用替代料集合不完整。')
+    substitute = reference(substitution['product'], revisioned=True)
+    if (substitute == actual['product']
+            or sum(reference(candidate, revisioned=True) == substitute for candidate in row['ProductSubstitutes']) != 1):
+        raise ValueError('替代料固定版本未在此需求的可用替代料中唯一匹配。')
+    actual.update(product=substitute, substitutionReason=reference(substitution['reason']))
+
+
 def _build_quantity_issue(requirement, qty, difference_reason=None, selection_only=False, return_evidence=None,
                           qty2=None, substitution=None):
     if requirement.get('status') != 'matched' or requirement.get('complete') is not True:
@@ -94,17 +107,9 @@ def _build_quantity_issue(requirement, qty, difference_reason=None, selection_on
         reason = reference(difference_reason)
         result['serviceDetails'][0]['issueDifferenceReason'] = reason
         actual['issueDifferenceReason'] = reason
-    if substitution is not None:
-        if (requested != required or issued or qty2 is not None or return_evidence is not None
-                or row.get('RemovalHistoryDetails') != [] or row.get('AllowSubstitution') is not True
-                or _has_next_link(requirement) or not isinstance(row.get('ProductSubstitutes'), list)):
-            raise ValueError('替代料投料限允许替代、首次完整且无退料及第二数量的需求。')
-        substitute = reference(substitution['product'], revisioned=True)
-        if (substitute == product
-                or sum(reference(candidate, revisioned=True) == substitute for candidate in row['ProductSubstitutes']) != 1):
-            raise ValueError('替代料固定版本未在此需求的可用替代料中唯一匹配。')
-        actual['product'] = substitute
-        actual['substitutionReason'] = reference(substitution['reason'])
+    if substitution is not None and _has_next_link(requirement):
+        raise ValueError('替代料需求集合含后续页。')
+    apply_substitution(row, actual, substitution)
     return result
 
 
@@ -117,7 +122,7 @@ EXTERNAL_SOURCE_TYPES = {3: ('LotStock', 6550, 6940), 4: ('Stock', 6560, 6943)}
 
 
 def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, difference_reason=None, *,
-                         selection_only=False, return_evidence=None):
+                         selection_only=False, return_evidence=None, substitution=None):
     """Use the native lot or stock-point subtype for its external tracking fields."""
     if requirement.get('complete') is not True or requirement.get('status') != 'matched' or _has_next_link(requirement):
         raise ValueError('外部物料来源须匹配完整的单条需求。')
@@ -150,6 +155,7 @@ def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, dif
     subtype = EXTERNAL_SOURCE_TYPES[mode][0]
     actual = {'@odata.type': '#shopfloor.Actuals' + subtype, 'product': product, 'toContainer': target,
               'qtyIssued': qty, 'qty2Issued': 0, **actual_fields}
+    apply_substitution(row, actual, substitution)
     line = {
         '@odata.type': '#shopfloor.IssueDetails' + subtype, 'bomLineItem': reference(row['BOMLineItem'], parent=True),
         'product': product, 'issueControl': mode, 'uom': reference(row['UOM']), 'qtyRequired': row['QtyRequired'],
@@ -161,12 +167,13 @@ def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, dif
     return {'container': target, 'preventOverIssue': True, 'serviceDetails': [line]}
 
 
-def reason_selection_body(requirement, qty, return_evidence=None):
+def reason_selection_body(requirement, qty, return_evidence=None, *, substitution=None):
     """Read-only selection context; no reason is guessed or selected here."""
     required = requirement['data']['IssueDetails']['QtyRequired']
     if not 0 < quantity(qty) < quantity(required):
         raise ValueError('Difference reason selection requires a positive increment smaller than the original requirement.')
-    return _build_quantity_issue(requirement, qty, selection_only=True, return_evidence=return_evidence)
+    return _build_quantity_issue(requirement, qty, selection_only=True, return_evidence=return_evidence,
+                                 substitution=substitution)
 
 
 def quantity_context(snapshot):

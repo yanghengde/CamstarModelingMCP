@@ -47,6 +47,8 @@ def test_distribution_preview_checks_combined_source_balance(monkeypatch):
     (2, 0, False, False), (2, 1, False, False), (1, 0, False, False), (3, 0, False, False),
     (3, 1, False, False), (4, 0, False, False), (4, 1, False, False), (5, 0, False, False), (5, 0, True, False),
     (2, 1, False, True), (3, 1, False, True), (4, 1, False, True),
+    (1, 0, False, True), (1, 0, True, True), (2, 0, True, False), (3, 1, True, False), (4, 0, True, False),
+    (5, 1, True, False), (5, 0, 'dual', False),
 ])
 def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, tmp_path, mode, already_issued, substitution, returned):
     needs_reason = mode == 2 or already_issued > 0
@@ -59,7 +61,7 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
     target = {**context, 'Container': ref('Target', TARGET)}
     source = {**context, 'Container': ref('Source', SOURCE), 'Product': product, 'Qty': source_qty}
     requirement = {'complete': True, 'status': 'matched', 'data': {
-        'ParentContainer': target['Container'], 'ObjectName': 'Source' if mode in (1, 2) else 'Part', 'IssueDetails': {
+        'ParentContainer': target['Container'], 'ObjectName': 'Source' if mode in (1, 2) and not substitution else 'Part', 'IssueDetails': {
             'IssueControl': mode, 'Product': product, 'UOM': context['UOM'],
             'BOMLineItem': {**ref('Line', MATERIAL), 'Parent': context['MfgOrder']},
             'QtyRequired': required, 'NetQtyRequired': required - already_issued, 'QtyIssued': already_issued,
@@ -71,12 +73,13 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
     if returned:
         original_id, removal_id = 'b' * 16, 'c' * 16
         req_line = requirement['data']['IssueDetails']
-        req_line.update(QtyIssued=2, RemovalHistoryDetails=[ref('Removal', removal_id)])
+        gross = 1 if mode == 1 else 2
+        req_line.update(QtyIssued=gross, RemovalHistoryDetails=[ref('Removal', removal_id)])
         original = {'IssueActualsHistoryId': original_id, 'TxnId': TXN, 'ProductId': PRODUCT,
-                    'ToContainerId': TARGET, 'Qty': '2', 'Qty2': '0', 'IssueControl': mode,
+                    'ToContainerId': TARGET, 'Qty': str(gross), 'Qty2': '0', 'IssueControl': mode,
                     'UOMId': UOM, 'ProductMaterialListItemId': MATERIAL, 'ReversalStatus': '1',
-                    'CDOTypeId': {2: 6939, 3: 6940, 4: 6943}[mode],
-                    'FromContainerId': 'd' * 16 if mode == 2 else '', 'FromBatchId': '',
+                    'CDOTypeId': {1: 6942, 2: 6939, 3: 6940, 4: 6943}[mode],
+                    'FromContainerId': 'd' * 16 if mode in (1, 2) else '', 'FromBatchId': '',
                     'FromLot': 'Prior lot' if mode == 3 else '', 'FromStockPoint': 'Prior stock' if mode == 4 else ''}
         original_removed = {'RemoveHistoryDetailId': removal_id, 'IssueActualsHistoryId': original_id,
                             'TxnId': MAIN, 'ProductId': PRODUCT, 'ContainerId': TARGET, 'IssueControl': mode,
@@ -86,7 +89,7 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
             return [original_removed] if 'FROM RemoveHistoryDetail' in query else [original]
 
         monkeypatch.setattr(production, 'query_rows', read_original)
-    dual = mode == 5 and not substitution
+    dual = mode == 5 and (not substitution or substitution == 'dual')
     unit2_id, substitute_id = '9' * 16, 'a' * 16
     if dual:
         requirement['data']['IssueDetails'].update(Qty2Required=2.5, NetQty2Required=2.5, UOM2=ref('KG', unit2_id))
@@ -97,7 +100,12 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
         model = {'Name': 'Alternate', 'InstanceID': substitute_id, 'Revision': 'B', 'Status': 1, 'IsFrozen': False}
         monkeypatch.setattr(process_context.ReadContext, 'resolve', AsyncMock(return_value=model))
         monkeypatch.setattr(component_corrections, 'reason', AsyncMock(return_value={'Name': 'Replace', 'InstanceID': REASON}))
-    balance = {'ContainerId': SOURCE, 'ContainerName': 'Source', 'ProductId': PRODUCT, 'UOMId': UOM,
+        if returned:
+            original.update(ProductId=substitute_id, SubstitutionReasonId=REASON)
+            original_removed['ProductId'] = substitute_id
+        if mode in (1, 2):
+            source['Product'] = alternate
+    balance = {'ContainerId': SOURCE, 'ContainerName': 'Source', 'ProductId': substitute_id if mode in (1, 2) and substitution else PRODUCT, 'UOMId': UOM,
                'Status': '1', 'Qty': str(source_qty), 'Qty2': '', 'UOM2Id': '', 'ParentContainerId': ''}
     serial_state = {**balance, 'CurrentHoldCount': '0', 'isCarrier': 'false', 'CarrierId': '', 'isTrackedCarrierId': '',
                     'IssuedToContainerId': '', 'ActivityWorkflowStatusId': '', 'ChangeCount': '4',
@@ -144,13 +152,15 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
 
     monkeypatch.setattr(plans, 'request', plan_http)
     inputs = ('Target', 'Source', 'Part', 'A', 1)
+    substitute_options = dict(substitute_product_name='Alternate', substitute_product_revision='B',
+                              substitution_reason='Replace') if substitution else {}
     if mode == 2:
-        preview = result(bulk.preview_bulk_component_issue(*inputs, verify_serialization=True))
+        preview = result(bulk.preview_bulk_component_issue(*inputs, verify_serialization=True, **substitute_options))
         assert preview['requires_difference_reason'] and preview['difference_reasons'][0]['Name'] == 'Short issue'
         assert not preview['serialization_verified'] and 'request_preview' not in preview
-        prepared = result(plans.prepare_bulk_component_issue(*inputs, issue_difference_reason='Short issue'))
+        prepared = result(plans.prepare_bulk_component_issue(*inputs, issue_difference_reason='Short issue', **substitute_options))
     elif mode == 1:
-        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, serial_container_name='Source'))
+        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, serial_container_name='Source', **substitute_options))
         options.assert_not_awaited()
     elif mode in (3, 4):
         external = {'external_stock_point': 'Stock-5'}
@@ -160,17 +170,17 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
             found = result(reasons.get_component_issue_difference_reasons('Target', 'Part', 'A', 1, **external))
             assert found['reasons'][0]['Name'] == 'Short issue'
             external['issue_difference_reason'] = 'Short issue'
-        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, **external))
+        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, **external, **substitute_options))
     elif dual:
-        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, qty2=2.5))
+        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, qty2=2.5, **substitute_options))
     else:
-        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1, substitute_product_name='Alternate',
-                                                        substitute_product_revision='B', substitution_reason='Replace'))
+        prepared = result(plans.prepare_component_issue('Target', 'Part', 'A', 1,
+            issue_difference_reason='Short issue' if needs_reason else '', **substitute_options))
     assert prepared['state'] == 'ready', prepared
     assert prepared['quantity_context']['projected_net_required'] == str(required - 1 - already_issued)
     if returned:
         amounts = prepared['quantity_context']
-        assert (amounts['gross_issued'], amounts['returned'], amounts['net_issued']) == ('2', '1', '1')
+        assert (amounts['gross_issued'], amounts['returned'], amounts['net_issued']) == (str(gross), '1', str(gross - 1))
     keys = prepared['plan_id'], prepared['plan_digest']
 
     options.return_value[0]['IsFrozen'] = True
@@ -205,7 +215,7 @@ def test_issue_plan_rechecks_context_and_verifies_original_history(monkeypatch, 
         assert posted_actual['@odata.type'] == '#shopfloor.ActualsStock' and posted_actual['fromStockPoint'] == 'Stock-5'
     elif dual:
         assert posted_actual['qty2Issued'] == 2.5 and body['serviceDetails'][0]['uom2']['instanceId'] == unit2_id
-    elif substitution:
+    if substitution:
         assert body['serviceDetails'][0]['product']['instanceId'] == PRODUCT
         assert posted_actual['product']['instanceId'] == substitute_id
         assert posted_actual['substitutionReason']['instanceId'] == REASON
