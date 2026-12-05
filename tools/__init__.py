@@ -64,6 +64,7 @@ from tools import production_readiness
 from tools import data_collection
 from tools import boms
 from tools import bom_modeling
+from tools import catalog_modeling
 from tools import resources
 from tools import factory_modeling
 from tools import resource_execution, resource_operations
@@ -147,7 +148,7 @@ def get_tool_func(name: str):
                    container_start, container_moves, container_quality,
                    numbering_rules, uoms,
                    container_levels, queries,
-                   mfglines, producttypes, excel_importer, system_info, factory_modeling]:
+                   mfglines, producttypes, excel_importer, system_info, factory_modeling, catalog_modeling]:
         func = getattr(module, name, None)
         if func is not None:
             return func

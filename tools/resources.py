@@ -40,7 +40,7 @@ async def list_resource_groups(name: str = '', offset: int = 0, limit: int = 20)
     return await _list_configuration('ResourceGroups', 'groups', name, offset, limit)
 
 
-async def _list_configuration(entity, result_key, name, offset, limit):
+async def _list_configuration(entity, result_key, name, offset, limit, *, revision=None):
     out = {'source': f'Modeling/{entity}', 'complete': True, 'warnings': []}
     if entity in {'Resources', 'ResourceGroups'}:
         out['note'] = NOTE
@@ -48,8 +48,12 @@ async def _list_configuration(entity, result_key, name, offset, limit):
         fail(out, 'limit 应为 1..100，offset >= 0。')
         return raw_json(out)
     params = {'$top': limit + 1, '$skip': offset, '$orderby': 'Name,InstanceID'}
-    if name.strip():
-        params['$filter'] = "Name eq '" + name.strip().replace("'", "''") + "'"
+    filters = [
+        field + " eq '" + value.strip().replace("'", "''") + "'"
+        for field, value in (('Name', name), ('Revision', revision)) if value and value.strip()
+    ]
+    if filters:
+        params['$filter'] = ' and '.join(filters)
     try:
         data = await ReadContext(1).get(entity, params=params)
         rows = data.get('value')

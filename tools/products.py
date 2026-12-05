@@ -122,26 +122,12 @@ async def update_product(
     Omitted fields are preserved. Supply only user-requested changes; do not
     echo a GET snapshot, read-only fields, or root UseRor. body_json accepts
     a JSON object with write fields (case normalized to the bundled schema).
-    Collection PATCH is not the ordinary update path. Read back the same
-    instance with the corresponding get tool and verify the changed fields.
-    A timeout/unknown result requires read-only verification, never a retry.
+    Configure the explicit substitutes list here using product name/revision
+    references. Use prepare_product_bom_binding for BOM links and
+    revise_catalog_item for version changes. Read back the same InstanceID
+    after submission, including after a timeout.
     """
-    payload: dict = {
-        "name": name,
-        "revision": revision,
-        "productType": {"name": product_type_name} if product_type_name is not None else None,
-    }
-    if description is not None:
-        payload["description"] = description
-    if status is not None:
-        payload["status"] = status
-
-    try:
-        payload = build_update_payload("Products", payload, body_json)
-    except ValueError as exc:
-        return f"❌ {exc}"
-
-    return await request("PUT", f"/api/Products/{key}", body=payload)
+    return await _update_product(f"/api/Products/{key}", name, revision, product_type_name, description, status, body_json)
 
 
 @mcp.tool
@@ -154,31 +140,25 @@ async def update_product_by_odata_key(
     status: Optional[int] = None,
     body_json: Optional[str] = None,
 ) -> str:
-    """Update explicit fields of an existing Products object using JSON PUT.
-    Only key is required; prefer the InstanceID returned by a read tool.
-    Omitted fields are preserved. Supply only user-requested changes; do not
-    echo a GET snapshot, read-only fields, or root UseRor. body_json accepts
-    a JSON object with write fields (case normalized to the bundled schema).
-    Collection PATCH is not the ordinary update path. Read back the same
-    instance with the corresponding get tool and verify the changed fields.
-    A timeout/unknown result requires read-only verification, never a retry.
-    """
+    """Compatibility entry for the OData key form of update_product."""
+    return await _update_product(f"/api/Products({key})", name, revision, product_type_name, description, status, body_json)
+
+
+async def _update_product(path, name, revision, product_type_name, description, status, body_json):
     payload: dict = {
         "name": name,
         "revision": revision,
         "productType": {"name": product_type_name} if product_type_name is not None else None,
+        "description": description,
+        "status": status,
     }
-    if description is not None:
-        payload["description"] = description
-    if status is not None:
-        payload["status"] = status
 
     try:
         payload = build_update_payload("Products", payload, body_json)
     except ValueError as exc:
         return f"❌ {exc}"
 
-    return await request("PUT", f"/api/Products({key})", body=payload)
+    return await request("PUT", path, body=payload)
 
 
 @mcp.tool

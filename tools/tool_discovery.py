@@ -170,7 +170,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'get_resource_collection_history': '设备普通采集直接历史，不含未落账分组样本；不判质量，空页不证明失败或允许重发。',
         'execute_resource_change': '共享不可变计划/状态与定义占用，单次提交；unknown不重放。原生动态校验仍由MES执行。',
         'reconcile_resource_change': '只读核实并保存本地终态；设置/吞吐/采集核对唯一标记、原生历史及明细；激活用成功确认+维护关联回读，不伪称存在主历史。',
-        'prepare_bom_change': 'BOM创建/基本信息/明细增删改和重命名/升版；显式复制源配置，新版成为ROR并保留旧版。已通过2026-11-09独立现场验收。每版最多200行；不支持整BOM删除、ResourceBOM、幻影BOM或替代料表维护。源含未支持复制配置时阻断升版，不静默丢失。发料控制建模1..6不等于实际投料模式全部开放。',
+        'prepare_bom_change': '标准BOM创建、基本信息、明细增删改、升版和整份删除。升版显式复制支持的源配置，新版成为ROR并保留旧版。整份删除、BOM类型及固定版本幻影BOM引用待现场写入验收。每版最多200行。ERP BOM与资源BOM使用目录建模工具，产品替代料通过update_product的substitutes字段维护。',
         'prepare_product_bom_binding': '固定产品版本关联/换绑/解绑固定BOM版本，保留其他产品配置；不批量变更已有工单或容器物料清单。',
         'execute_bom_change': '确认后重读不可变计划和依赖，只提交一次。unknown占用同名BOM/产品，原计划不可重放。',
         'reconcile_bom_change': '仅原响应明确成功且回读匹配时保存本地核实终态；升版还验证源版本保留。丢失响应仍unknown，不写MES。',

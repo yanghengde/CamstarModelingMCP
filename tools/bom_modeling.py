@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from config import CAMSTAR_BASE_URL
-from core.http_client import get_client, get_headers
+from core.http_client import get_client, get_headers, request
 from core.transfer_attempt_lock import attempt_lock, AttemptBusy
 from tools import mcp
 from tools.boms import encode
@@ -33,7 +33,9 @@ LINE_FIELDS = {'description': 'Description', 'quantity': 'QtyRequired', 'quantit
 BOOLS = {v for v in LINE_FIELDS.values() if v.startswith('Allow')} | {'VendorControl'}
 NUMBERS = {'QtyRequired', 'Qty2Required', 'ScrapPercent', 'SetupQty', 'SetupQty2'}
 REFS = {'product': ('Products', 'Product'), 'unit': ('UOMs', 'UOM'),
-        'unit2': ('UOMs', 'UOM2'), 'spec': ('Specs', 'Spec')}
+        'unit2': ('UOMs', 'UOM2'), 'spec': ('Specs', 'Spec'), 'phantom_bill': ('BOMs', 'PhantomBill')}
+ROOT_REFS = {'bill_type': ('BillTypes', 'BillType'), 'default_product_type': ('ProductTypes', 'DefaultProductType')}
+NAMED_REFERENCES = {'UOMs', 'BillTypes', 'ProductTypes'}
 WIRE = {'QtyRequired': 'qtyRequired', 'Qty2Required': 'qty2Required', 'UOM': 'uom', 'UOM2': 'uoM2', 'ECO': 'eco'}
 IGNORED = {'@odata.context', 'InstanceID', 'InstanceId', 'DisplayName', 'Parent', 'ParentRevision',
     'ObjectToChange', 'ListItemToChange', 'ReplaceDetails', 'ReplaceDetailsSubentityListNames',
@@ -47,6 +49,7 @@ LINE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['na
     'name': {'type': 'string'}, 'op': {'type': 'string', 'enum': ['add', 'update', 'remove']},
     'new_name': {'type': 'string'}, 'product': REF_SCHEMA,
     'spec': {'anyOf': [REF_SCHEMA, {'type': 'null'}]},
+    'phantom_bill': {'anyOf': [REF_SCHEMA, {'type': 'null'}]},
     'unit': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
     'unit2': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
     **{key: ({'type': 'boolean'} if field in BOOLS else
@@ -59,6 +62,7 @@ CHANGE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': 
     'notes': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
     'eco': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
     'status': {'type': 'integer', 'enum': [1, 2]},
+    **{key: {'anyOf': [{'type': 'string'}, {'type': 'null'}]} for key in ROOT_REFS},
     'lines': {'type': 'array', 'maxItems': 200, 'items': LINE_SCHEMA}}}
 
 
@@ -146,11 +150,12 @@ async def read_product(object_name, revision):
 
 
 async def reference_payload(key, value, dependencies):
-    entity, field = REFS[key]
+    entity, _ = (REFS | ROOT_REFS)[key]
     if value is None:
         if key == 'product': raise ValueError('物料产品不能清除。')
         return None
-    if entity == 'UOMs':
+    revisioned = entity not in NAMED_REFERENCES
+    if not revisioned:
         ref = {'Name': name(value)}
     else:
         if not isinstance(value, dict) or set(value) != {'name', 'revision'}:
@@ -159,11 +164,11 @@ async def reference_payload(key, value, dependencies):
     cached = next((d for d in dependencies if d['entity'] == entity and d['config'].get('Name') == ref['Name']
                    and (entity == 'UOMs' or d['config'].get('Revision') == ref['Revision'])), None)
     obj = (dict(cached['config'], InstanceID=cached['id']) if cached else
-           await ReadContext(max_requests=2).resolve(entity, ref, revisioned=entity != 'UOMs'))
-    if entity != 'UOMs' and obj.get('Status') != 1: raise ValueError(key + '引用对象须为Active。')
+           await ReadContext(max_requests=2).resolve(entity, ref, revisioned=revisioned))
+    if revisioned and obj.get('Status') != 1: raise ValueError(key + '引用对象须为Active。')
     if not cached: dependencies.append({'entity': entity, 'id': obj['InstanceID'], 'config': stable(obj)})
     payload = {'name': obj['Name'], 'instanceId': obj['InstanceID']}
-    if entity != 'UOMs': payload.update(revision=obj['Revision'], useROR=False)
+    if revisioned: payload.update(revision=obj['Revision'], useROR=False)
     return payload
 
 
@@ -215,6 +220,8 @@ async def line_changes(items, before, creating, dependencies):
             wrappers.append({'listItemAction': 'add', 'value': value}); after.append(projected)
         else:
             wrappers.append({'key': {'name': old['Name']}, 'value': value}); after[index].update(projected)
+            if 'phantom_bill' in item:
+                after[index].pop('IsPhantom', None)
     if len(after) > 200: raise ValueError('结果超过200条明细。')
     return wrappers, stable(after)
 
@@ -229,10 +236,8 @@ async def revision_body(expected, dependencies):
         if field in root_copy:
             body[wire(field)] = value
         elif field in ('BillType', 'DefaultProductType') and value:
-            entity = 'BillTypes' if field == 'BillType' else 'ProductTypes'
-            obj = await ReadContext(max_requests=2).resolve(entity, {'Name': name(value.get('Name'))}, revisioned=False)
-            dependencies.append({'entity': entity, 'id': obj['InstanceID'], 'config': stable(obj)})
-            body[wire(field)] = {'name': obj['Name'], 'instanceId': obj['InstanceID']}
+            key = 'bill_type' if field == 'BillType' else 'default_product_type'
+            body[wire(field)] = await reference_payload(key, value.get('Name'), dependencies)
         elif field not in {'Name','Revision','MaterialList','BillType','DefaultProductType'} and value not in (None, [], ''):
             if field not in allowed_defaults or type(value) is not type(allowed_defaults[field]) or value != allowed_defaults[field]:
                 raise ValueError('升版源含未支持复制的配置：' + field + '；拒绝丢失配置。')
@@ -247,13 +252,15 @@ async def revision_body(expected, dependencies):
                 if raw is not None: value[wire(field)] = scalar(field, raw) if field in LINE_FIELDS.values() else raw
             elif field in {v[1] for v in REFS.values()} and raw:
                 key = next(k for k, v in REFS.items() if v[1] == field)
-                if key in ('product','spec'):
+                if key in ('product','spec','phantom_bill'):
                     if raw.get('UseROR') is True or not raw.get('Revision'):
                         raise ValueError('升版源产品/工序引用须为明确固定版本。')
                     ref = {'name': raw['Name'], 'revision': raw['Revision']}
                 else: ref = raw['Name']
                 value[wire(field)] = await reference_payload(key, ref, dependencies)
             elif field != 'Name' and raw not in (None, [], ''):
+                if field == 'IsPhantom' and raw is True and row.get('PhantomBill'):
+                    continue
                 if field not in derived_defaults or raw is not derived_defaults[field]:
                     raise ValueError('升版源明细含未支持复制的配置：' + field + '；拒绝丢失配置。')
         rows.append(value)
@@ -262,10 +269,20 @@ async def revision_body(expected, dependencies):
 
 
 async def build_bom(action, object_name, revision, changes, source_revision=''):
-    if action not in ('create', 'update', 'revise'): raise ValueError('BOM操作无效。')
+    if action not in ('create', 'update', 'revise', 'delete'): raise ValueError('BOM操作无效。')
     object_name, revision = name(object_name), name(revision)
-    if not isinstance(changes, dict) or set(changes) - (set(ROOT_FIELDS) | {'lines'}): raise ValueError('changes包含未知/只读字段。')
+    if not isinstance(changes, dict) or set(changes) - (set(ROOT_FIELDS) | set(ROOT_REFS) | {'lines'}): raise ValueError('changes包含未知/只读字段。')
     before = None; dependencies = []
+    if action == 'delete':
+        if changes or source_revision:
+            raise ValueError('整份删除仅接受明确的 BOM 名称和版本。')
+        before = await read_bom(object_name, revision)
+        editable(before)
+        return {'kind': 'bom', 'action': 'delete', 'entity': 'BOMs', 'name': object_name,
+                'revision': revision, 'source_revision': '', 'target_id': before['InstanceID'],
+                'before': stable(before), 'expected': None, 'dependencies': [],
+                'resources': ['bom:' + object_name.casefold()], 'method': 'DELETE',
+                'path': '/api/BOMs/' + before['InstanceID'], 'body': None}
     if action == 'create':
         if source_revision or await lookup('BOMs', object_name): raise ValueError('BOM名称已存在或不应指定源版本；已有BOM请明确升版。')
     elif action == 'revise':
@@ -284,10 +301,18 @@ async def build_bom(action, object_name, revision, changes, source_revision=''):
     if action != 'update': expected['IsRevOfRcd'] = True
     for key, field in ROOT_FIELDS.items():
         if key in changes: body[wire(field)] = scalar(field, changes[key]); expected[field] = body[wire(field)]
+    for key, (_, field) in ROOT_REFS.items():
+        if key in changes:
+            ref = await reference_payload(key, changes[key], dependencies)
+            body[wire(field)] = ref
+            expected[field] = {'Name': ref['name']} if ref is not None else None
     if 'lines' in changes:
         wrappers, rows = await line_changes(changes['lines'], expected['MaterialList'], action == 'create', dependencies)
         body['materialList' if action == 'create' else 'materialList-Expanded'] = [w['value'] for w in wrappers] if action == 'create' else wrappers
         expected['MaterialList'] = rows
+    if any((row.get('PhantomBill') or {}).get('Name') == object_name
+           and (row.get('PhantomBill') or {}).get('Revision') == revision for row in expected['MaterialList']):
+        raise ValueError('幻影 BOM 引用不能指向当前 BOM 版本。')
     if action == 'revise':
         body = await revision_body(expected, dependencies)
     target = before['InstanceID'] if before else None
@@ -371,9 +396,9 @@ def save_plan(snapshot, arguments):
 
 
 @mcp.tool
-async def prepare_bom_change(action: Literal['create','update','revise'], name: str, revision: str,
-    changes: Annotated[dict, Field(description='BOM基本信息及lines增量；add必需product{name,revision}、quantity、unit、issue_control(1..6)。', json_schema_extra=CHANGE_SCHEMA)], source_revision: str = '') -> str:
-    """只读准备BOM创建/明细增删改/升版计划。根description/notes/eco/status(1/2)；lines按唯一name定位，op=add/update/remove，可new_name，product须明确版本，quantity为单位用量，不做单位换算。issue_control:1序列容器/2批量容器/3外部批次/4库位/5仅数量/6只显示不记录。升版须source_revision为当前ROR；新版本成为ROR，旧版本保留。执行后必须核实。"""
+async def prepare_bom_change(action: Literal['create','update','revise','delete'], name: str, revision: str,
+    changes: Annotated[dict, Field(description='BOM 基本信息及 lines 增量；整份删除传空对象。', json_schema_extra=CHANGE_SCHEMA)], source_revision: str = '') -> str:
+    """准备标准 BOM 创建、明细维护、升版或整份删除计划。明细按唯一名称维护，可设置固定版本 phantom_bill。升版须提供当前 ROR 的 source_revision。整份删除绑定明确名称和版本。执行后回读核实。"""
     try:
         args = dict(action=action, object_name=name, revision=revision, changes=changes, source_revision=source_revision)
         snapshot = await asyncio.wait_for(build_bom(**args), 60)
@@ -457,7 +482,8 @@ async def execute_bom_change(plan_id: str, plan_digest: str) -> str:
                 db.execute('INSERT INTO attempts VALUES (?,?,?,NULL)', (plan_id, attempt, time.time()))
             outcome = {'state': 'unknown', 'submission_attempted': True, 'attempt_id': attempt, 'retry_allowed': False, 'verified_success': False}
             try:
-                response = await asyncio.wait_for(get_client().request(snapshot['method'], CAMSTAR_BASE_URL.rstrip('/') + snapshot['path'], headers=get_headers(), json=snapshot['body'], follow_redirects=False), 60)
+                request_args = {'json': snapshot['body']} if snapshot['body'] is not None else {}
+                response = await asyncio.wait_for(get_client().request(snapshot['method'], CAMSTAR_BASE_URL.rstrip('/') + snapshot['path'], headers=get_headers(), follow_redirects=False, **request_args), 60)
                 outcome.update(http_status=response.status_code, raw_response=response.text)
                 try: outcome['response'] = response.json()
                 except ValueError: pass
@@ -484,8 +510,14 @@ async def reconcile_bom_change(plan_id: str, plan_digest: str) -> str:
             if row[2] != 'unknown' or not attempt: raise ValueError('只核实有尝试记录的unknown计划。')
             snap = value['snapshot']; outcome = json.loads(row[4]) if row[4] else {}
             reader = read_bom if snap['kind'] == 'bom' else read_product
-            actual = await reader(snap['name'], snap['revision'])
-            match = matches(snap['expected'], stable(actual))
+            deletion = snap['action'] == 'delete'
+            if deletion:
+                readback = await request('GET', snap['path'])
+                match = readback.startswith('❌ HTTP 404 Error\n') and not await lookup('BOMs', snap['name'], snap['revision'])
+                actual = {'original_instance_missing': match}
+            else:
+                actual = await reader(snap['name'], snap['revision'])
+                match = matches(snap['expected'], stable(actual))
             if snap['action'] == 'update' or snap['kind'] == 'binding': match = match and actual['InstanceID'] == snap['target_id']
             source = None; source_preserved = True
             if snap['action'] == 'revise':
@@ -496,6 +528,8 @@ async def reconcile_bom_change(plan_id: str, plan_digest: str) -> str:
             ack = (200 <= outcome.get('http_status', 0) < 300 and isinstance(reply, dict) and
                    not reply.get('error') and not reply.get('ErrorCode') and isinstance(reply.get('value'), str) and
                    snap['name'].casefold() in reply['value'].casefold())
+            if deletion:
+                ack = ack or (200 <= outcome.get('http_status', 0) < 300 and not outcome.get('raw_response', '').strip())
             verified = bool(match and source_preserved and ack)
             record = {'kind': 'automatic_check', 'configuration_matches': bool(match), 'source_version_preserved': source_preserved,
                 'response_acknowledged': bool(ack), 'verified_success': verified, 'readback': actual, 'source_readback': source, 'created': time.time()}

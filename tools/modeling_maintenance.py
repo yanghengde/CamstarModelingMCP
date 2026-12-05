@@ -41,12 +41,20 @@ def _route(service, operation, instance_id, key_format):
     return method, f'/api/{service.name}' + key + suffix
 
 
-async def _contract(service, method, path):
-    raw = await request('GET', f'/swagger/{service.name}/swagger.json', response_formatter=raw_json)
+async def read_operation_contract(group, method, path):
+    raw = await request('GET', f'/swagger/{group}/swagger.json', response_formatter=raw_json)
     try:
         doc = json.loads(raw)
         op = doc['paths'][path][method.lower()]
-        schemas = doc['components']['schemas']
+        if not isinstance(op, dict):
+            raise TypeError
+        return op, doc.get('components', {}).get('schemas', {})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError(f'现场 Swagger 无法确认 {method} {path}。') from None
+
+
+def request_body_schema(op, schemas, method, path):
+    try:
         schema = op['requestBody']['content']['application/json']['schema']
         if '$ref' in schema:
             ref = schema['$ref']
@@ -57,7 +65,12 @@ async def _contract(service, method, path):
             raise TypeError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError(f'现场 Swagger 无法确认 {method} {path} 的 JSON 契约。') from None
-    return op, schema, schemas
+    return schema
+
+
+async def _contract(service, method, path):
+    op, schemas = await read_operation_contract(service.name, method, path)
+    return op, request_body_schema(op, schemas, method, path), schemas
 
 
 def _check_credentials(value):

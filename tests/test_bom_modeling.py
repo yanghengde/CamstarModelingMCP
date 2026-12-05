@@ -154,8 +154,42 @@ def test_catalog_and_stable_transient_ids():
 
 
 def test_revise_rejects_unsupported_source_configuration(fixture):
-    fixture['MaterialList'][0]['PhantomBill'] = {'Name': 'PH', 'Revision': '1'}
-    with pytest.raises(ValueError, match='PhantomBill'): run(bm.build_bom('revise', 'B', '2', {}, '1'))
+    fixture['MaterialList'][0]['PhantomQueryName'] = 'CustomPhantomQuery'
+    with pytest.raises(ValueError, match='PhantomQueryName'): run(bm.build_bom('revise', 'B', '2', {}, '1'))
+
+
+def test_bill_type_and_fixed_phantom_reference(fixture):
+    fixture['MaterialList'][0]['IsPhantom'] = False
+    snap = run(bm.build_bom('update', 'B', '1', {'bill_type': 'ConfiguredType', 'lines': [
+        {'name': 'A', 'phantom_bill': {'name': 'PH', 'revision': '2'}},
+    ]}))
+    assert snap['body']['billType']['name'] == 'ConfiguredType'
+    phantom = snap['body']['materialList-Expanded'][0]['value']['phantomBill']
+    assert phantom == {'name': 'PH', 'revision': '2', 'instanceId': 'BOMs-id', 'useROR': False}
+    assert 'IsPhantom' not in snap['expected']['MaterialList'][0]
+    assert {item['entity'] for item in snap['dependencies']} == {'BillTypes', 'BOMs'}
+    with pytest.raises(ValueError, match='指向当前'):
+        run(bm.build_bom('update', 'B', '1', {'lines': [
+            {'name': 'A', 'phantom_bill': {'name': 'B', 'revision': '1'}},
+        ]}))
+
+
+def test_delete_uses_plan_and_requires_absence_evidence(fixture, monkeypatch):
+    response = type('Response', (), {'status_code': 204, 'text': '',
+                                    'json': lambda self: json.loads(self.text)})()
+    client = type('Client', (), {'request': AsyncMock(return_value=response)})()
+    read = AsyncMock(side_effect=['❌ Request timed out', '❌ HTTP 404 Error\n'])
+    monkeypatch.setattr(bm, 'get_client', lambda: client)
+    monkeypatch.setattr(bm, 'request', read)
+    plan = decode(bm.prepare_bom_change('delete', 'B', '1', {}))
+    args = {key: plan[key] for key in ('plan_id', 'plan_digest')}
+    assert plan['request_preview'] == {'method': 'DELETE', 'path': '/api/BOMs/B1', 'body': None}
+    assert decode(bm.execute_bom_change(**args))['state'] == 'unknown'
+    assert client.request.call_args.args[0] == 'DELETE'
+    assert 'json' not in client.request.call_args.kwargs
+    assert not decode(bm.reconcile_bom_change(**args))['verified_success']
+    assert decode(bm.reconcile_bom_change(**args))['verified_success']
+    assert client.request.await_count == 1
 
 
 def test_revise_requires_old_source_unchanged(fixture, monkeypatch):
