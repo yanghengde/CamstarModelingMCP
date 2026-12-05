@@ -18,6 +18,7 @@ MaterialEntity = Literal[
 ]
 ProductionDefinition = Literal['ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements']
 ProductionReference = Literal['ProcessTimerTypes', 'DispatchRules', 'JobRepairCodes', 'TrainingPlans']
+RepairCatalog = Literal['JobOrders', 'JobStages', 'JobControls', 'JobCauseCodes', 'JobSymptomCodes', 'JobModels']
 WorkInstructionEntity = Literal['ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists']
 MaintenanceConfiguration = Literal['Setups', 'MaintenanceClasses', 'MaintenanceReasons', 'DateReqs', 'RecurringDateReqs', 'ThruputReqs']
 EquipmentCatalog = Literal['Carriers', 'CarrierFamilies', 'CarrierGroups', 'CarrierStatusCodes', 'CarrierStatusReasons',
@@ -31,7 +32,7 @@ IdentityCatalog = Literal['SetupAccesses', 'Employees', 'EmployeeGroups', 'Roles
                           'ESigRequirements', 'ESigRoleGroups', 'ESigMeanings', 'ShopFloorSettingses']
 ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReference | WorkInstructionEntity
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
-                  | QualityConfiguration | OrderCatalog | Literal['Documents', 'DocumentSets'])
+                  | QualityConfiguration | OrderCatalog | RepairCatalog | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 WritableCatalogEntity = ExtendedEntity | IdentityCatalog
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
@@ -57,6 +58,8 @@ EntityService = {
     'MasterRecipes': 'MasterRecipeMaint', 'Recipes': 'RecipeMaint', 'RecipeLists': 'RecipeListMaint',
     'TrainingRequirements': 'TrainingRequirementMaint', 'TrainingPlans': 'TrainingPlanMaint',
     'DispatchRules': 'DispatchRuleMaint', 'JobRepairCodes': 'JobRepairCodeMaint',
+    'JobOrders': 'JobOrderMaint', 'JobStages': 'JobStageMaint', 'JobControls': 'JobControlMaint',
+    'JobCauseCodes': 'JobCauseCodeMaint', 'JobSymptomCodes': 'JobSymptomCodeMaint', 'JobModels': 'JobModelMaint',
     'ElectronicProcedures': 'ElectronicProcedureMaint', 'TaskLists': 'TaskListMaint',
     'MfgOrderProcedures': 'MfgOrderProcedureMaint', 'MfgOrderTaskLists': 'MfgOrderTaskListMaint',
     'Setups': 'SetupMaint', 'SetupAccesses': 'SetupAccessMaint', 'MaintenanceClasses': 'MaintenanceClassMaint',
@@ -114,6 +117,7 @@ INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderPro
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
 WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
 ROUTING_ENTITIES = frozenset(get_args(RoutingCatalog))
+REPAIR_ENTITIES = frozenset(get_args(RepairCatalog))
 FOUNDATION_ENTITIES = frozenset({'TrainingReqGroups', 'ShopFloorSettingses', 'StartReasons', 'ReleaseReasons'})
 SHOP_FLOOR_REFERENCES = {
     'defaultLogEntryTypeGroup': 'LogEntryTypeGroups', 'issueDifferenceReason': 'IssueDifferenceReasons',
@@ -247,6 +251,7 @@ DELTA_COLLECTIONS = {
     'TriageSpecs': ('triageSpecDetails', 'businessRules'),
     'TrainingReqGroups': ('entries', 'groups', 'defaultForObjectTypes'),
     'ResponseSets': ('responses',), 'Customers': ('customerContacts',),
+    'JobModels': ('details',), 'JobOrders': ('details', 'technicians'),
     'Vendors': ('vendorItems',), 'OrderTypes': ('issueConditions',),
 }
 DETAIL_COLLECTIONS = {
@@ -591,6 +596,8 @@ def _body(entity, fields, contract, *, require_fields=False):
         for collection in DELTA_COLLECTIONS.get(entity, ()):
             _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
         _validate_order_shipping_fields(entity, payload)
+    elif entity in REPAIR_ENTITIES and not path.endswith('/RequestSelectionValues'):
+        _validate_repair_fields(entity, payload, method, schema, schemas)
     elif entity == 'TrainingReqGroups' and not path.endswith('/RequestSelectionValues'):
         for collection in DELTA_COLLECTIONS[entity]:
             _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
@@ -676,6 +683,24 @@ def _validate_order_shipping_fields(entity, payload):
             _nonempty(payload['printQueue'], '打印队列地址')
         if payload.get('encodingType') is not None and payload['encodingType'] not in (1, 2, 3, 4):
             raise ValueError('encodingType 须为 1（UTF-16 LE）、2（UTF-16 BE）、3（UTF-8）或 4（ASCII）。')
+
+
+def _validate_repair_fields(entity, payload, method, schema, schemas):
+    for collection in DELTA_COLLECTIONS.get(entity, ()):
+        _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
+    if entity == 'JobModels':
+        detail_schema = schemas.get('JobModelDetailChanges', {})
+        for row in _catalog_detail_values(payload, 'details'):
+            for field in ('checklist', 'toStages'):
+                if field in row and field + '-Expanded' in row:
+                    raise ValueError(f'{field} 请明确使用一种表示方式。')
+                if row.get(field + 'String') is not None:
+                    raise ValueError(f'维修模型请使用结构化的 {field} 明细。')
+                _validate_catalog_detail_rows(field, row, method, detail_schema, schemas)
+    elif entity == 'JobOrders':
+        for row in _catalog_detail_values(payload, 'technicians'):
+            if {'acknowledgeCount', 'clockOnCount', 'technicianStatus'} & row.keys():
+                raise ValueError('技术员确认、计时和现场状态字段由 JobTxn 事务维护。')
 
 
 def _validate_equipment_fields(entity, payload):
@@ -885,6 +910,9 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in REPAIR_ENTITIES:
+        await _check_repair_references(entity, payload)
+        return
     if entity in FOUNDATION_ENTITIES:
         await _check_foundation_references(entity, payload, target)
         return
@@ -917,6 +945,33 @@ async def _check_catalog_references(entity, payload, target=None):
             for row in rows if isinstance(row.get('taskList'), dict)
         ]
     supplied = [(row, field, catalog) for row, field, catalog in references if row.get(field) is not None]
+    ctx = ReadContext(2 * len(supplied))
+    for row, field, catalog in supplied:
+        row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+
+
+async def _check_repair_references(entity, payload):
+    supplied = []
+    if entity == 'JobModels':
+        if payload.get('documentSet') is not None:
+            supplied.append((payload, 'documentSet', 'DocumentSets'))
+        for detail in _catalog_detail_values(payload, 'details'):
+            for field, catalog in (('stage', 'JobStages'), ('documentSet', 'DocumentSets'),
+                                   ('dataCollectionDef', 'DataCollectionDefs')):
+                if detail.get(field) is not None:
+                    supplied.append((detail, field, catalog))
+            for item in _catalog_detail_values(detail, 'checklist'):
+                for field, catalog in (('documentSet', 'DocumentSets'), ('dataCollectionDef', 'DataCollectionDefs')):
+                    if item.get(field) is not None:
+                        supplied.append((item, field, catalog))
+            supplied.extend((step, 'toStage', 'JobStages') for step in _catalog_detail_values(detail, 'toStages')
+                            if step.get('toStage') is not None)
+    elif entity == 'JobOrders':
+        if payload.get('jobModel') is not None:
+            supplied.append((payload, 'jobModel', 'JobModels'))
+        for collection, field, catalog in (('details', 'resource', 'Resources'), ('technicians', 'technician', 'Employees')):
+            supplied.extend((row, field, catalog) for row in _catalog_detail_values(payload, collection)
+                            if row.get(field) is not None)
     ctx = ReadContext(2 * len(supplied))
     for row, field, catalog in supplied:
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
@@ -1337,7 +1392,10 @@ async def _expand_catalog_details(ctx, entity, base, fields):
         structural.update(TRAINING_GROUP_DETAILS)
     singleton = {'Checklist'} if entity == 'ActivityTemplates' else set()
     params = {}
-    nested = [f'{field}($expand=ChecklistEntries)' if field in singleton else field
+    children = {'Checklist': 'ChecklistEntries'} if singleton else {}
+    if entity == 'JobModels':
+        children['Details'] = 'Checklist,ToStages'
+    nested = [f'{field}($expand={children[field]})' if field in children else field
               for field in fields if field not in structural]
     if nested:
         params['$expand'] = ','.join(nested)
@@ -1350,6 +1408,11 @@ async def _expand_catalog_details(ctx, entity, base, fields):
                 not isinstance(data[field], dict) or not isinstance(data[field].get('ChecklistEntries'), list))
                    for field in singleton.intersection(fields))):
         raise ValueError('明细展开未核实实体身份或缺少集合。')
+    if entity == 'JobModels' and 'Details' in fields and any(
+        not isinstance(row, dict) or any(child not in row or row[child] is not None and not isinstance(row[child], list)
+                                        for child in ('Checklist', 'ToStages')) for row in data['Details']
+    ):
+        raise ValueError('维修阶段的检查表或转换明细未完整返回。')
     return {**base, **data} if '$select' in params else data
 
 
@@ -1358,7 +1421,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
     verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or (
         entity in MAINTENANCE_ENTITIES or entity in EQUIPMENT_ENTITIES or entity in QUALITY_TEMPLATES
-        or entity in ORDER_SHIPPING_ENTITIES or entity in FOUNDATION_ENTITIES
+        or entity in ORDER_SHIPPING_ENTITIES or entity in FOUNDATION_ENTITIES or entity in REPAIR_ENTITIES
     )
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
@@ -1411,6 +1474,9 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                     fields.update(ORDER_SHIPPING_READBACK_FIELDS)
                 if entity in FOUNDATION_ENTITIES:
                     fields.update(description='Description', notes='Notes')
+                if entity in REPAIR_ENTITIES:
+                    fields.update(description='Description', notes='Notes', jobModel='JobModel',
+                                  jobType='JobType', isSimpleMode='IsSimpleMode', documentSet='DocumentSet')
                 checks = {field: field in result['readback'] and _readback_matches(key, result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
                 if checks:

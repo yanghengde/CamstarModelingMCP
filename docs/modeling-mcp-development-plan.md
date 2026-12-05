@@ -145,3 +145,16 @@
 查询和维护复用目录工具。培训要求组可用 `detail_fields` 查看直接成员 `Entries`、子组 `Groups`、默认对象类型 `DefaultForObjectTypes` 及继承后的 `ResolvedEntries`。现场设置详情只返回已开放的配置字段，写入前解析各关联对象。释放原因列表沿用 `list_production_reasons(kind="release")`，目录工具提供详情、计数和写入。
 
 现场已读取现场设置、开工原因和释放原因实例，当前账号未查到培训组样本。本轮按现场 Swagger 校验请求体，只读确认现有默认引用，未提交任何 MES 写入。培训记录、实际开工和释放通过各自的业务入口办理。
+
+### 维修工单建模
+
+| 目录实体 | 独立维护范围 |
+|---|---|
+| `JobOrders` | 维修模型、设备清单、技术员名单及顺序。增量可用 `details-Expanded` 和 `technicians-Expanded`。 |
+| `JobModels` | 阶段、阶段转换及其表达式、检查表、采集定义、文档集，以及阶段完工和原因码要求。 |
+| `JobStages`、`JobCauseCodes`、`JobSymptomCodes` | 独立维护命名定义、描述与备注。 |
+| `JobControls` | 目录入口已接入。列表和计数返回 MES 错误 2424886，按 ID 查询返回权限错误 13369354。 |
+
+六类按名称管理，共用目录查询、创建、更新、删除和现场契约入口。`JobModels` 的 `Details` 展开阶段检查表和转换项，`JobOrders` 可同时展开 `Details` 和 `Technicians`。设备、员工、阶段和采集定义按各自目录核对。
+
+现场 `JobCreate`、`JobAssign`、`JobProgress`、计时及完工属于 Shopfloor 事务，本节覆盖 Modeling 资料维护。当前账号无可见的维修工单、模型、阶段、原因码和现象码样本。

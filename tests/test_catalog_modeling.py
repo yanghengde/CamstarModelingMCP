@@ -834,3 +834,66 @@ def test_release_reason_count_uses_existing_modeling_entity(monkeypatch):
     assert run(catalog.count_catalog_items('ReleaseReasons')) == 13
     count.assert_awaited_once()
     assert count.await_args.args == ('GET', '/api/ReleaseReasons/$count')
+
+
+def test_job_model_resolves_stage_checklist_and_transition_references(monkeypatch):
+    lookup = AsyncMock(side_effect=[
+        {'Name': 'Inspect', 'InstanceID': ID},
+        {'Name': 'Measurements', 'Revision': 'A', 'InstanceID': '00000000000000ac'},
+        {'Name': 'Repair', 'InstanceID': '00000000000000ad'},
+    ])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', lookup)
+    stage = {'stage': {'name': 'Inspect'}, 'checklist': [
+        {'checklistId': 'Measure', 'instruction': 'Measure', 'dataCollectionDef': {'name': 'Measurements', 'revision': 'A'}},
+    ], 'toStages': [{'toStage': {'name': 'Repair'}}]}
+    asyncio.run(catalog._check_catalog_references('JobModels', {'details-Expanded': [
+        {'listItemAction': 'add', 'value': stage},
+    ]}))
+    assert [call.args[0] for call in lookup.await_args_list] == ['JobStages', 'DataCollectionDefs', 'JobStages']
+    assert stage['checklist'][0]['dataCollectionDef']['useROR'] is False
+    assert stage['toStages'][0]['toStage']['instanceId'] == '00000000000000ad'
+
+
+def test_job_order_resolves_resources_and_technicians_and_rejects_runtime_status(monkeypatch):
+    resolve = AsyncMock(side_effect=[
+        {'Name': 'Repair Model', 'InstanceID': ID},
+        {'Name': 'Press', 'InstanceID': '00000000000000ac'},
+    ])
+    employee = AsyncMock(return_value={'Name': 'Tech', 'InstanceID': '00000000000000ad', 'IsFrozen': False})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    monkeypatch.setattr(catalog, '_identity_record', employee)
+    fields = {'jobModel': {'name': 'Repair Model'}, 'details': [{'resource': {'name': 'Press'}}],
+              'technicians': [{'technician': {'name': 'Tech'}}]}
+    asyncio.run(catalog._check_catalog_references('JobOrders', fields))
+    assert [call.args[0] for call in resolve.await_args_list] == ['JobModels', 'Resources']
+    assert employee.await_args.args[0] == 'Employees'
+    assert fields['technicians'][0]['technician']['instanceId'] == '00000000000000ad'
+    with pytest.raises(ValueError, match='JobTxn'):
+        catalog._validate_repair_fields('JobOrders', {'technicians': [
+            {'technician': {'name': 'Tech'}, 'clockOnCount': 1},
+        ]}, 'PUT', {}, {})
+
+
+def test_job_model_detail_reads_checklist_and_transitions(monkeypatch):
+    base = {'InstanceID': ID, 'Name': 'Repair Model'}
+    model = {**base, 'Details': [{'Checklist': [], 'ToStages': []}]}
+    read = AsyncMock(side_effect=[json.dumps(base), json.dumps(model)])
+    monkeypatch.setattr(process_context, 'request', read)
+    result = run(catalog.get_catalog_item('JobModels', instance_id=ID, include_details=True))
+    assert result['complete'] and result['data']['Details'] == model['Details']
+    assert read.await_args.kwargs['params'] == {'$expand': 'Details($expand=Checklist,ToStages)'}
+
+
+def test_job_control_lookup_failure_prevents_create_request(monkeypatch):
+    operation = {'requestBody': {'content': {'application/json': {'schema': {
+        'type': 'object', 'required': ['name'], 'properties': {'name': {'type': 'string'}},
+    }}}}}
+    monkeypatch.setattr(catalog, '_contract',
+                        AsyncMock(return_value=('POST', '/api/JobControls', operation, {})))
+    read = AsyncMock(return_value='❌ HTTP 400 Error\nErrorCode 2424886 querying JobControl')
+    monkeypatch.setattr(process_context, 'request', read)
+    write = AsyncMock()
+    monkeypatch.setattr(catalog, 'request', write)
+    result = run(catalog.create_catalog_item('JobControls', {'name': 'Control'}))
+    assert result['submission_state'] == 'not_submitted' and '2424886' in result['error']
+    write.assert_not_awaited()
