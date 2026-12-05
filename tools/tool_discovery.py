@@ -15,12 +15,14 @@ def capability_gap_summary(group=None, freshness=None):
     try:
         data = json.loads(CAPABILITY_GAP_FILE.read_text(encoding='utf-8'))
         labels = {'not_integrated': '未接入', 'partial': '部分支持', 'blocked': '执行门禁关闭',
-                  'contract_unconfirmed': '业务契约待确认', 'validation_pending': '验收与自动核对待补', 'implemented': '已实现并完成限定范围验收'}
+                  'contract_unconfirmed': '业务契约待确认', 'validation_pending': '验收与自动核对待补',
+                  'implemented': '已实现并完成限定范围验收'}
         gaps = [g for g in data['gaps'] if group is None or group in g['groups']]
         changed = set((freshness or {}).get('changed_source_files', []))
         def entry(g):
             item = {**{k: g[k] for k in ('id', 'title', 'groups', 'status', 'priority', 'current', 'missing')},
-                    'status_label': labels[g['status']], 'swagger_contracts': g['contracts']}
+                    'status_label': ('受限封装，现场写入待验收' if g.get('field_validation_pending')
+                                     else labels[g['status']]), 'swagger_contracts': g['contracts']}
             if changed.intersection(g['code']):
                 item.update(status='validation_pending', status_label='实现变更待加载与复核',
                             current='相关实现已修改，当前进程尚未重新加载；可调用范围以运行工具目录为准。')
@@ -183,9 +185,9 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'preview_bulk_component_issue': '模式2只读来源校验/派生回显，不扣库存、不执行；正式计划用prepare_bulk_component_issue。',
         'prepare_bulk_component_issue': '模式2首次完整需求的单来源计划，与模式5共用执行/核实/恢复及计划库；执行中/未知同时占用源和目标，不支持部分量/补投/第二数量/退料。',
         'reconcile_component_issue': '只读MES四表唯一历史链核实；匹配才原子保存本地成功终态/审计并解除本计划占用。无证据不推断失败，不重试或重开原计划。',
-        'prepare_component_issue': '模式5投料/补投均为本次增量，不超净剩余；须平衡需求/累计量/净需求且无退料，较原需求少的本次数量须明确差异原因。不支持来源扣减/替代料/第二数量。',
+        'prepare_component_issue': '模式5投料及退料后补投均按本次增量核算。需核对净剩余需求，有退料时按原生历史核对。部分量须明确差异原因。当前范围为无来源扣减、无第二数量的数量投料。',
         'get_component_issue_difference_reasons': '固定只读上下文选择值；最多100条且要求完整，不自动挑选默认原因。',
-        'issue_components': '确认后单次执行模式2/5计划；模式2重读源/目标及余额，同库跨模式参与容器互斥。结果先unknown，完整历史链核实或人工最终证据核实后解除本计划占用，不重放。',
+        'issue_components': '单次执行模式2/5投料及模式5退换料计划，复核原目标和依赖。结果未知时继续占用，按完整原生历史或人工最终证据核实。',
         'recover_component_issue_attempt': '仅同机无活跃执行者in_flight转unknown，保留占用；不证明服务端结束。',
         'resolve_component_issue_outcome': '人工最终事务证据核实，非自动验证；原计划不能重用。',
         'check_mfgorder_readiness': '只读有界配置汇总；可选include_tasks/include_documents。文档必需性仅来自明确documents_required，元数据/待办不证明允许开工。',
@@ -200,10 +202,14 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'change_container_quantity': '既有数量变更；损失类型2已阻断直接提交，须prepare_container_quantity_loss及确认的质量计划。其余类型不是报废/报工，真实写入未验收。',
         'get_mfgorder_progress': '分布统计仅覆盖当前页，不等同工单完成数量。',
         'get_mfgorder_production_summary': '全工单当前关联容器、按工序/单位/冲销状态分组原始吞吐及原生CompletedQty/ScrapQty。完工日期与后置过程分开；本应用良品/不良台账与双口径工时分别用get_production_reports/get_production_worktime，不汇总多工序吞吐为产量。',
-        'verify_production_transaction': '按唯一原请求评论、事务主历史和汇总/明细核对Thruput、ContainerDefect、MoveIn、MoveStd；成功保存history_committed，空/错/冲销历史不解锁。',
+        'verify_production_transaction': '按请求标记及原生历史核对吞吐、缺陷、进站、移站、关闭、发运及标签请求。空、错或已冲销的历史保留结果未知。标签请求记录仅核实到MES。',
         'prepare_production_station_transition': 'enter=MoveIn，exit/complete=独立MoveStd。close=原生关闭，nonstandard_move=明确目标路线版本及步骤的全量移站。新增动作限独立容器，现场写入待验收。',
         'prepare_component_correction': '按原发料明细准备单笔模式5退料或替换。复用issue_components单次提交和原生回执核实，现场写入待验收。',
-        'execute_production_station_transition': '单次原生进站/移站，原计划重核并防重放；未知核实历史，绝非失败MoveOut的自动替代。',
+        'execute_production_station_transition': '单次执行进站、移站、关闭、发运及标签计划。提交前重核原计划，结果未知时按原生历史核实。',
+        'prepare_container_auxiliary_action': '准备独立容器全量发运、固定版本标签打印或按原历史补打。使用现有生产流转执行入口。现场发运、标签写入和出纸仍待验收。',
+        'get_container_auxiliary_history': '按明确容器读取MES发运、标签或过程计时历史。标签历史提供补打目标，计时暂停与停止仍未接入。',
+        'prepare_resource_maintenance_completion': '仅限已激活且无检查表、采集、文档或特定签名要求的保养。共用资源事务执行和原生核实。现场写入待验收。',
+        'delete_uom': '按单位ID和原名称复核冻结、锁定状态，删除后按原ID回查。MES校验引用，跨资料影响检查和现场删除验收待补。',
         'prepare_production_labor_submission': '绑定已有人工记录及原工序，专用CollectData七点定义保存实际分钟；明确分钟UOM，不猜TaskTime，不自动改生产配置。',
         'execute_production_labor_submission': '原人工分钟计划单次提交MES CollectData，与原采集计划共享不可重放保护。',
         'verify_production_labor_submission': '核对唯一CollectData事务及全部七点，确认MES实际分钟落账；不会重复累计人工工时。',

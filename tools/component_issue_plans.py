@@ -380,7 +380,7 @@ async def issue_components(plan_id: str, plan_digest: str) -> str:
             keys = participants(checked(row, plan_digest, plan_id)['snapshot'])
             with p.container_execution_locks(keys):
                 for cid in keys:
-                    p.ensure_no_unresolved_throughput(cid, services={'Close', 'MoveNonStd'})
+                    p.ensure_no_unresolved_throughput(cid, services={'Close', 'MoveNonStd', 'Ship'})
                 return await issue_locked(plan_id, plan_digest)
     except (AttemptBusy, ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError) as error:
         return encode({'submitted': False, 'error': str(error) or '提交前核对超时。'})

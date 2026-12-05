@@ -171,3 +171,29 @@ async def update_uom(key: str, expected_name: str, name: str | None = None,
     except (ValueError, TypeError) as exc:
         out['error'] = str(exc) + '；请只读核实，勿自动重发。'
     return raw_json(out)
+
+
+@mcp.tool
+async def delete_uom(key: str, expected_name: str) -> str:
+    """删除明确的 UOM 实例。先核对当前名称及锁定状态，引用完整性由 MES 校验，提交后检查原 ID。"""
+    result = {'operation': 'delete_uom', 'instance_id': key, 'submission_state': 'not_submitted', 'verified': False}
+    try:
+        _key(key)
+        before = await _read(key)
+        if before['Name'] != _name(expected_name):
+            raise ValueError('expected_name 与当前单位名称不符。')
+        if before.get('IsFrozen') is not False or before.get('InstanceLocked') is not False:
+            raise ValueError('单位已冻结、被锁定或状态未知。')
+    except (ValueError, TypeError) as exc:
+        return raw_json({**result, 'error': str(exc)})
+
+    path = '/api/UOMs/' + quote(key, safe='')
+    raw = await request('DELETE', path, response_formatter=raw_json)
+    state = _outcome(raw)
+    result.update(submission_state=state, write_response=raw)
+    if state == 'acknowledged':
+        after = await request('GET', path, response_formatter=raw_json)
+        result['verified'] = after.startswith('❌ HTTP 404 Error\n')
+    if not result['verified']:
+        result['note'] = '请先核对当前单位与服务端事务，再决定是否需要另行提交。'
+    return raw_json(result)

@@ -20,15 +20,30 @@ from core.http_client import get_headers
 REPORT = ROOT / 'docs/core-capability-gaps.json'
 
 
-def render_document(report):
+def render_gap_table(report):
     labels = {'not_integrated': '未接入', 'partial': '部分支持', 'blocked': '执行门禁关闭',
               'contract_unconfirmed': '业务契约待确认', 'validation_pending': '验收与自动核对待补',
               'implemented': '已实现并限定验收'}
+    gaps = report['gaps']
+    accepted = sum(g['status'] == 'implemented' for g in gaps)
+    lines = ['## 当前缺口总表', '',
+             f'核心清单共 {len(gaps)} 项，{accepted} 项已完成限定范围验收，'
+             f'{len(gaps) - accepted} 项仍有限制、缺口或待验收。已验收项的适用边界也保留在表中。', '',
+             '| 编号 | 核心能力 | 状态 | 优先级 | 已有能力 | 尚缺范围 |',
+             '|---|---|---|---|---|---|']
+    for g in gaps:
+        label = '受限封装，现场写入待验收' if g.get('field_validation_pending') else labels[g['status']]
+        lines.append('| ' + ' | '.join([g['id'], g['title'], label, g['priority'], g['current'], g['missing']]) + ' |')
+    return lines
+
+
+def render_document(report):
     good = sum(c.get('http_status') == 200 and 'operations' in c for c in report['contracts'].values())
     lines = ['# 核心能力缺口与支持边界', '',
         f"核查时间：{report['checked_at']}（Asia/Shanghai）。", '',
         '本次仅 GET 现场 Swagger 目录和契约，没有执行业务事务或 execute=false 预览。'
         '以当前 MCP 注册清单和代码限制人工对照；Swagger HTTP 200 仅说明接口定义可读，不证明业务许可或现场效果。', '',
+        f"能力实现复核日期为 {report['implementation_reviewed_on']}。", '',
         '## 范围与证据', '',
         report['scope'], '',
         '、'.join(f"{s} {v['group_count']} 个分组" for s, v in report['catalogs'].items()) +
@@ -36,12 +51,8 @@ def render_document(report):
         '目录分组数含基类、维护服务和重复路由，不是业务功能数，不能据此计算覆盖率。', '',
         '- [机器可读盘点及契约证据](core-capability-gaps.json)：保留目录分组、HTTP状态、相对地址、方法、请求schema字段/只读字段和响应摘要哈希。',
         '- `python scripts/audit_core_capability_gaps.py`：重新读取现场Swagger并更新本文及JSON；支持状态和优先级仍须随实现人工复核。',
-        '- P1：生产/质量闭环优先候选；P2：扩展能力候选。优先级为本次建议，未自动排期。', '',
-        '## 当前缺口总表', '',
-        '| 编号 | 核心能力 | 状态 | 优先级 | 已有能力 | 尚缺范围 |',
-        '|---|---|---|---|---|---|']
-    for g in report['gaps']:
-        lines.append('| ' + ' | '.join([g['id'], g['title'], labels[g['status']], g['priority'], g['current'], g['missing']]) + ' |')
+        '- P1：生产/质量闭环优先候选；P2：扩展能力候选。优先级为本次建议，未自动排期。', '']
+    lines += render_gap_table(report)
     lines += ['', '## 每项契约与后续验证', '']
     for g in report['gaps']:
         lines += [f"### {g['id']} {g['title']}", '',

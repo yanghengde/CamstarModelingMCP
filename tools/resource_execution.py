@@ -100,7 +100,7 @@ async def get_resource_change_plan(plan_id: str, include_details: bool=False) ->
 
 @mcp.tool
 async def execute_resource_change(plan_id: str, plan_digest: str) -> str:
-    """确认后单次执行资源主数据/激活/设置转换/吞吐/采集计划。重读设备及依赖，比对摘要后记录尝试再发送；不重试，不绕过MES状态模型/维护/签名校验。结果先unknown，再reconcile_resource_change核实。"""
+    """确认后单次执行资源主数据/激活/设置转换/吞吐/采集/保养完成计划。重读设备及依赖，比对摘要后记录尝试再发送；不重试，不绕过MES状态模型/维护/签名校验。结果先unknown，再reconcile_resource_change核实。"""
     try:
         from tools.resource_operations import build
         from tools.collection_submission import PLAN_DB as collection_db

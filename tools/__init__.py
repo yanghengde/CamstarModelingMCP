@@ -107,6 +107,7 @@ from tools import spec_context, spec_versions, spec_maintenance
 from tools import operation_maintenance
 from tools import workflow_route_edit
 from tools import component_corrections
+from tools import container_auxiliary
 
 
 def get_tool_func(name: str):
@@ -137,7 +138,7 @@ def get_tool_func(name: str):
     if orchestration_tool is not None:
         return orchestration_tool
     for module in (spec_context, spec_versions, spec_maintenance, operation_maintenance, workflow_route_edit,
-                   component_corrections):
+                   component_corrections, container_auxiliary):
         func = getattr(module, name, None)
         if func is not None:
             return func

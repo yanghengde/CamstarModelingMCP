@@ -14,7 +14,8 @@ def needs_capability_refresh(messages):
         return False
     text = str(messages[start].get('content', ''))
     intent = re.search(r'你(?:目前|现在|当前)?(?:具备|有|支持|能做).{0,15}(?:能力|功能|什么|哪些)|'
-                       r'(?:能力|功能)(?:目录|清单|介绍)|(?:介绍|列出|更新|刷新).{0,12}能力|'
+                       r'(?:能力|功能)(?:目录|清单|列表|介绍)|(?:介绍|列出|更新|刷新).{0,12}能力|'
+                       r'哪些能力.{0,10}(?:未完成|没完成|待验收)|'
                        r'what can you do|your capabilities', text, re.I)
     return bool(intent) and not any(m.get('role') == 'tool' and m.get('name') == 'get_capabilities'
                                     for m in messages[start+1:])
@@ -73,9 +74,19 @@ def render_capability_overview(message, raw):
             return None
         def cell(value):
             return html.escape(re.sub(r'(?:于)?20\d\d-\d\d-\d\d', '', str(value))).replace('|', '\\|').replace('\n', '<br>')
+        items = gaps['items']
+        pending = sorted((item for item in items if item['status'] != 'implemented'),
+                         key=lambda item: (item['priority'], item['id']))
         lines = ['# 当前能力说明', '',
-            '依据本次实际目录整理。工具已接入不等于现场已验收，实际执行仍受权限、配置和对象状态约束。', '',
-            '| 业务领域 | 已接入的操作类型 |', '|---|---|']
+                 f'核心清单共 {len(items)} 项，{len(items) - len(pending)} 项已完成限定范围验收，'
+                 f'{len(pending)} 项仍有限制、缺口或待验收。注册情况取自当前进程。']
+        if data.get('freshness', {}).get('reload_required'):
+            lines += ['', '**相关代码有变更尚未加载，当前可用范围以运行中的工具目录为准。**']
+        lines += ['', '## 尚不支持、受限或待验收', '',
+                  '| 优先级 | 核心能力 | 当前状态 | 尚缺范围 |', '|---|---|---|---|']
+        for item in pending:
+            lines.append('| ' + ' | '.join(cell(item[k]) for k in ('priority', 'title', 'status_label', 'missing')) + ' |')
+        lines += ['', '## 已接入的业务领域', '', '| 业务领域 | 已接入的操作类型 |', '|---|---|']
         for group in groups:
             actions = set()
             for tool in group['tools']:
@@ -93,19 +104,11 @@ def render_capability_overview(message, raw):
                 else:
                     actions.add({'create': '新建或登记', 'update': '修改', 'delete': '删除'}.get(effect, '受控操作'))
             lines.append('| ' + cell(group['label']) + ' | ' + '、'.join(sorted(actions)) + ' |')
-        lines += ['', '各领域按对象提供上述入口，具体条件见对应限制。', '', '**尚不支持或受限**', '']
-        buckets = {}
-        for item in gaps['items']:
-            if item['status'] != 'implemented':
-                buckets.setdefault(item['status_label'], []).append(cell(item['title']))
-        for label, titles in buckets.items():
-            lines.append('- **' + cell(label) + '**：' + '；'.join(titles) + '。')
-        if data.get('freshness', {}).get('reload_required'):
-            lines += ['', '**相关代码有变更尚未加载，当前可用范围以运行中的工具目录为准。**']
-        lines += ['', '<details><summary>查看各项具体限制</summary>', '']
-        for item in gaps['items']:
-            if item.get('missing'):
-                lines.append('- **' + cell(item['title']) + '**：' + cell(item['missing']))
+        lines += ['', '<details><summary>查看已有能力和验收范围</summary>', '']
+        for item in items:
+            lines.append('- **' + cell(item['title']) + '**。' + cell(item['current']))
+            if item['status'] == 'implemented' and item.get('missing'):
+                lines.append('  - ' + cell(item['missing']))
         for limitation in data.get('limitations', []):
             lines.append('- ' + cell(limitation))
         lines += ['', '</details>']

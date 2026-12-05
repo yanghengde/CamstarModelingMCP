@@ -2,6 +2,8 @@
 import asyncio
 import copy
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,6 +15,17 @@ from tools import order_progress as progress
 from core.inference_metrics import InferenceMetrics
 
 QUESTION = '你具备哪些能力？请根据实际能力目录简要介绍，并说明尚不支持的内容。'
+
+
+def test_welcome_capabilities_button_uses_current_gap_overview():
+    workspace = Path(__file__).resolve().parents[1] / 'static/workspace.js'
+    script = workspace.read_text(encoding='utf-8')
+    question = re.search(r"closest\('\[data-capabilities\]'\)[^\n]+\n\s+send\('([^']+)'\)", script)[1]
+    raw = asyncio.run(get_capabilities())
+    reply = capabilities.render_capability_overview(question, raw)
+    assert reply and '| 优先级 | 核心能力 | 当前状态 | 尚缺范围 |' in reply
+    assert '| P2 | 标签打印与补打 | 受限封装，现场写入待验收 |' in reply
+    assert '固定版本标签与指定队列' in reply
 
 
 def test_generic_capability_reply_preserves_every_group_and_gap_boundary():

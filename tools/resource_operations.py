@@ -306,8 +306,71 @@ def verify_collection_echo(body, data, extra):
 
 
 async def build(args):
+    if args['kind'] == 'maintenance_completion':
+        return await maintenance_completion_snapshot(args)
     return await (master(args) if args['kind']=='master' else transaction(args))
 
+
+async def assigned_completion(rid, req_id):
+    rows = await query_rows(
+        'SELECT TOP 2 a.MaintenanceReqId,a.ActivationDateGMT,s.ResourceId,s.MaintenanceStatusId,s.ChangeCount,'
+        's.MaintCompletionDateGMT,s.NextDateDueGMT,s.LastRevTxnId '
+        'FROM AssignedMaintReq a JOIN MaintenanceStatus s ON s.AssignedMaintReqId=a.AssignedMaintReqId '
+        f"WHERE a.ParentId='{identifier(rid)}' AND s.ResourceId='{rid}' AND a.MaintenanceReqId='{identifier(req_id)}'"
+    )
+    if (len(rows) != 1 or rows[0].get('MaintenanceReqId') != req_id or rows[0].get('ResourceId') != rid
+            or not rows[0].get('ActivationDateGMT')):
+        raise ValueError('设备维护要求及当前状态未唯一核实。')
+    identifier(rows[0].get('MaintenanceStatusId'))
+    return rows[0]
+
+
+async def maintenance_completion_snapshot(args):
+    from core.modeling_payload import normalize_modeling_payload
+    from tools.component_corrections import native_contract
+
+    resource = await read_resource(args['resource_name'], args.get('resource_instance_id'))
+    state = await operational(resource)
+    runtime_allowed(resource, state)
+    rid = identifier(resource['InstanceID'])
+    entity = {'date': 'DateReqs', 'recurring_date': 'RecurringDateReqs',
+              'throughput': 'ThruputReqs'}[args['maintenance_req_kind']]
+    dependencies = []
+    req, definition = await resolve_ref(entity, args['maintenance_req_name'], dependencies,
+                                        name(args['maintenance_req_revision']))
+    detail = await ReadContext(1).get(entity, req['instanceId'], {'$expand': 'Checklist'})
+    if (detail.get('Name') != definition['Name'] or detail.get('Revision') != definition['Revision']
+            or _has_next_link(detail) or detail.get('Checklist') != []):
+        raise ValueError('检查表未完整核实为空，此入口只处理无检查项的维护完成。')
+    if any(field not in definition or definition[field] for field in ('DataCollectionDef', 'ESigRequirement', 'DocumentSet')):
+        raise ValueError('维护要求含采集、签名、文档或相关配置未核实。')
+    current = await assigned_completion(rid, req['instanceId'])
+    marker = args['_marker']
+    if not re.fullmatch(r'MCP-RES:[0-9a-f]{32}', marker):
+        raise ValueError('事务标记无效。')
+    comments = marker + (' ' + text(args['comments'], 'comments', 180) if args['comments'] else '')
+    schema, schemas = await native_contract('CompleteMaintenance')
+    body = normalize_modeling_payload('CompleteMaintenance', {
+        'resource': {'name': resource['Name'], 'instanceId': rid},
+        'maintenanceReq': req, 'forceMaintenance': False, 'comments': comments,
+    }, schema, schemas, strict=True)
+    if set(schema.get('required', ())) - body.keys():
+        raise ValueError('现场维护完成契约包含额外必填字段。')
+    return {'kind': args['kind'], 'name': resource['Name'], 'resource_id': rid,
+            'resources': ['resource:' + rid], 'service': 'CompleteMaintenance',
+            'method': 'POST', 'path': '/api/CompleteMaintenance', 'body': body,
+            'before': current, 'expected': {'maintenance_status_id': current['MaintenanceStatusId']},
+            'dependencies': dependencies, 'state_before': state}
+
+
+@mcp.tool
+async def prepare_resource_maintenance_completion(
+    resource_name: str, maintenance_req_name: str, maintenance_req_revision: str,
+    maintenance_req_kind: Literal['date', 'recurring_date', 'throughput'] = 'date',
+    resource_instance_id: str | None = None, comments: str = '',
+) -> str:
+    """为已经实际完成的简单保养准备 CompleteMaintenance 计划。核对设备、激活的明确版本及空检查表。共用 execute_resource_change。"""
+    return await prepare(dict(kind='maintenance_completion', **locals()))
 
 async def prepare(args):
     try:
@@ -451,6 +514,15 @@ async def verify(snap,outcome):
         raise ValueError('原生历史服务/标记/冲销状态不符。')
     if service!='ResourceActivation' and h.get('ResourceId')!=rid: raise ValueError('原生主历史设备不符。')
     mid=h['HistoryMainlineId']; txn=h['TxnId']; hid=h['HistoryId']; evidence={'header':h}
+    if service == 'CompleteMaintenance':
+        current = await assigned_completion(rid, body['maintenanceReq']['instanceId'])
+        before = snap['before']
+        if (current.get('MaintenanceStatusId') != before['MaintenanceStatusId']
+                or current.get('LastRevTxnId') != txn or not current.get('MaintCompletionDateGMT')
+                or current['MaintCompletionDateGMT'] == before.get('MaintCompletionDateGMT')):
+            raise ValueError('维护完成时间和持久维护状态未与原事务绑定。')
+        return {'verified_success': True, 'verification_basis': 'native_history_and_maintenance_status',
+                'evidence': {'header': h, 'maintenance': current}}
     if service=='ResourceActivation':
         assigned=await maintenance_rows(rid,snap['maintenance_req_id'])
         if len(assigned)>1 or bool(assigned)!=snap['expected']['activated']: raise ValueError('维护要求启停状态未与请求匹配。')

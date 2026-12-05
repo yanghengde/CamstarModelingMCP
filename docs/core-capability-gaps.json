@@ -1,5 +1,6 @@
 {
-  "scope": "核心生产/质量/建模能力的人工审阅清单；不是所有Swagger端点的全量覆盖率。",
+  "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
+  "implementation_reviewed_on": "2026-12-05",
   "gaps": [
     {
       "id": "G01",
@@ -60,6 +61,7 @@
         "container"
       ],
       "status": "partial",
+      "field_validation_pending": true,
       "priority": "P1",
       "current": "容器流转计划已接入原生Close和指定固定目标的MoveNonStd，复用单次提交及原生历史核实。",
       "missing": "新增写入待现场验收；层级、载具和活动流程场景未开放。",
@@ -82,8 +84,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "模式2批量来源和模式5数量投料已接入；模式5退料后补投按原生历史和需求核对净额。",
-      "missing": "模式1序列容器、3批号、4库存点仅意图预览；替代料、第二数量未形成执行闭环。",
+      "current": "模式2支持单来源首次全量投料。模式5支持数量投料和退料后补投，按原生历史及需求核对净额。",
+      "missing": "模式1序列容器、3批号、4库存点仅有意图预览。模式2部分量与补投、第二数量和替代料投料仍缺执行闭环。退料后补投待现场验收。",
       "contracts": [
         "Shopfloor/ComponentIssue",
         "Modeling/BOMs"
@@ -126,8 +128,8 @@
       ],
       "status": "implemented",
       "priority": "P1",
-      "current": "第2部分标准BOM维护已实现并于2026-11-09完成独立现场验收：创建、基本信息、明细增删改/重命名、数量/单位/发料控制、显式复制升版且旧版保留、固定版本产品关联/换绑/解绑、需求查询和版本比较。",
-      "missing": "ResourceBOM、幻影BOM与替代料表维护、整BOM删除及批量迁移既有工单/容器不在本次范围；源含未支持复制配置时阻断升版。发料控制1..6可建模，不代表六种实际投料均已接入。",
+      "current": "标准BOM基础维护、明细维护、复制升版、产品关联和版本比较已完成2026-11-09限定验收。目录工具已接入资源BOM，标准BOM可配置固定版本幻影引用并准备整份删除，产品可维护替代料表。",
+      "missing": "资源BOM、幻影BOM、整份删除和替代料表的扩展写入仍待现场验收。既有工单及容器物料清单批量迁移未接入。",
       "contracts": [
         "Modeling/BOMs",
         "Modeling/ResourceBOMs"
@@ -135,6 +137,8 @@
       "code": [
         "tools/boms.py",
         "tools/bom_modeling.py",
+        "tools/catalog_modeling.py",
+        "tools/products.py",
         "core/tool_catalog.py",
         "scripts/bom_acceptance.py"
       ],
@@ -174,10 +178,10 @@
       "groups": [
         "resource"
       ],
-      "status": "not_integrated",
+      "status": "partial",
       "priority": "P2",
-      "current": "资源上下文可供只读检查。",
-      "missing": "尚无保养请求、保养完成及维护状态专项工具；不是已支持的OEE/排程。",
+      "current": "设备维护状态可读。已实现已激活且无检查表、采集、签名或文档要求的保养完成计划。",
+      "missing": "保养请求及维修开单和派工契约待核实，保养完成待现场写入验收。",
       "contracts": [
         "Modeling/MaintenanceReqs",
         "Shopfloor/CompleteMaintenance",
@@ -375,8 +379,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "支持Spec文档关联查询及受限正式下载。",
-      "missing": "文档/文档集专用维护与AttachDocument/DetachDocument现场附件尚无工具；不能把下载当作附件维护。",
+      "current": "支持Spec文档关联查询、下载及通过目录工具维护Documents和DocumentSets。",
+      "missing": "文件上传及附加/移除仍待文件服务与附件身份核实。新增写入待现场验收。",
       "contracts": [
         "Modeling/Documents",
         "Modeling/DocumentSets",
@@ -385,7 +389,8 @@
       ],
       "code": [
         "tools/spec_documents.py",
-        "tools/document_files.py"
+        "tools/document_files.py",
+        "tools/catalog_modeling.py"
       ],
       "next_step": "核实文件存储、访问权限、附件历史及文档版本。"
     },
@@ -396,19 +401,20 @@
         "container",
         "resource"
       ],
-      "status": "not_integrated",
+      "status": "partial",
+      "field_validation_pending": true,
       "priority": "P2",
-      "current": "已有容器和对象身份查询。",
-      "missing": "无标签打印/补打专用工具；不能声称开工后自动打印已完成。",
+      "current": "可按固定版本标签与指定队列准备打印，按原打印历史准备补打，并核对MES原生记录。",
+      "missing": "现场写入与打印机实际出纸待验收。",
       "contracts": [
         "Shopfloor/PrintContainerLabel",
         "Shopfloor/ReprintContainerLabel",
         "Modeling/PrinterLabelDefinitions"
       ],
       "code": [
-        "core/tool_catalog.py"
+        "tools/container_auxiliary.py"
       ],
-      "next_step": "核实打印机、模板版本、补打原因和实际打印反馈。"
+      "next_step": "按固定模板和队列完成实际打印、补打及出纸验收。"
     },
     {
       "id": "G18",
@@ -417,10 +423,10 @@
         "container",
         "resource"
       ],
-      "status": "not_integrated",
+      "status": "partial",
       "priority": "P2",
-      "current": "已有工序和容器基础状态。",
-      "missing": "未接入暂停任务计时、停止计时和过程计时器专项查询。",
+      "current": "已注册按容器读取过程计时历史。",
+      "missing": "暂停任务计时和停止计时需活动样本与持久目标/结束副作用证据。",
       "contracts": [
         "Shopfloor/PauseTaskTimer",
         "Shopfloor/StopTimer",
@@ -428,7 +434,7 @@
         "Query/ProcessTimerInquiry"
       ],
       "code": [
-        "core/tool_catalog.py"
+        "tools/container_auxiliary.py"
       ],
       "next_step": "核实计时对象、状态和时间区间，不将页面耗时当作生产工时。"
     },
@@ -438,18 +444,20 @@
       "groups": [
         "container"
       ],
-      "status": "not_integrated",
+      "status": "partial",
+      "field_validation_pending": true,
       "priority": "P2",
-      "current": "现有容器开工、流转及追溯。",
-      "missing": "Ship专用事务未接入；工序完成不代表已发运。",
+      "current": "已接入生产完成的独立活动容器全量发运、单次提交和原生历史核对。",
+      "missing": "全量发运待现场写入验收。部分发运及复杂容器场景未开放。",
       "contracts": [
         "Shopfloor/Ship",
         "Modeling/ShipmentDestinations"
       ],
       "code": [
-        "core/tool_catalog.py"
+        "tools/container_auxiliary.py",
+        "tools/production_verification.py"
       ],
-      "next_step": "明确收发业务、目的地、数量、状态和发运历史。"
+      "next_step": "完成现场全量发运，按原生历史核对目的地、数量和状态。"
     },
     {
       "id": "G20",
@@ -459,8 +467,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "UOM已有列表/详情/新建/修改；已有部分层级、编号、产线、类型工具。",
-      "missing": "无UOM删除及单位换算专项闭环；其他原因/状态/组织等资料多为查询，不代表全部可维护。",
+      "current": "UOM已有列表、详情、新建、修改和按身份删除。",
+      "missing": "单位换算和跨资料引用影响检查仍缺，删除待现场验收。",
       "contracts": [
         "Modeling/UOMs",
         "Modeling/HoldReasons",

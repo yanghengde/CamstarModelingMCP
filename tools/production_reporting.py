@@ -25,6 +25,7 @@ from tools.process_context import ReadContext
 
 PLAN_DB = Path(__file__).resolve().parents[1] / 'data' / 'production_reporting.sqlite3'
 TTL = 3600
+AUXILIARY_SERVICES = frozenset({'Ship', 'PrintContainerLabel', 'ReprintContainerLabel'})
 
 
 def identifier(value):
@@ -237,6 +238,9 @@ async def get_container_throughput_history(container_name: str, container_instan
 
 async def checked_snapshot(arguments):
     service = arguments['service']
+    if service in AUXILIARY_SERVICES:
+        from tools.container_auxiliary import snapshot
+        return await snapshot(arguments)
     if service in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
         from tools.production_station import station_snapshot
         return await station_snapshot(arguments)
@@ -363,7 +367,8 @@ def checked_plan(row, signature):
         raise ValueError('计划不存在、摘要不符、已使用或过期。')
     data = json.loads(row[1])
     snap = data['snapshot']
-    if snap.get('service') not in ('Thruput', 'MoveWithThruput', 'ContainerDefect', 'MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
+    if (snap.get('service') not in ('Thruput', 'MoveWithThruput', 'ContainerDefect', 'MoveIn', 'MoveStd', 'Close', 'MoveNonStd')
+            and snap.get('service') not in AUXILIARY_SERVICES):
         raise ValueError('计划不属于已核实的生产事务服务。')
     if (digest(snap) != signature or snap['environment'] != CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/')
             or snap['query_environment'] != CAMSTAR_QUERY_BASE_URL.rstrip('/')):
@@ -376,6 +381,8 @@ def confirmation_summary(plan_id, plan_digest):
         row = db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?', (plan_id,)).fetchone()
     try:
         snap = checked_plan(row, plan_digest)['snapshot']
+        if snap['service'] in AUXILIARY_SERVICES:
+            return '确认容器业务事务。\n' + raw_json({'service': snap['service'], 'request': snap['body']})
         if snap['service'] in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
             return '独立容器流转步骤，核对服务及目标。\n' + raw_json({
                 'service': snap['service'], 'action': snap['action'], 'request': snap['body']})
@@ -427,7 +434,7 @@ async def execute_container_throughput(plan_id: str, plan_digest: str) -> str:
                 row = db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?', (plan_id,)).fetchone()
             data = checked_plan(row, plan_digest)
             snap = data['snapshot']
-            if snap['service'] in ('Close', 'MoveNonStd'):
+            if snap['service'] in ('Close', 'MoveNonStd') or snap['service'] in AUXILIARY_SERVICES:
                 lifecycle_lock.enter_context(container_execution_locks([snap['container_id']]))
             current = await asyncio.wait_for(checked_snapshot(data['arguments']), timeout=60)
             if digest(current) != plan_digest:
@@ -449,7 +456,7 @@ async def execute_container_throughput(plan_id: str, plan_digest: str) -> str:
                 outcome['response'] = await request('POST', '/api/' + snap['service'],
                     base_url=CAMSTAR_SHOPFLOOR_BASE_URL, body=snap['body'],
                     params={'execute': 'true'}, response_formatter=raw_json)
-                if snap['service'] in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
+                if snap['service'] in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd') or snap['service'] in AUXILIARY_SERVICES:
                     outcome['history_after'] = await query_rows('SELECT TOP 3 HistoryMainlineId,TxnId,TxnTypeName,'
                         'WorkflowStepId,StepPass,Comments FROM HistoryMainline '
                         f"WHERE ContainerId='{snap['container_id']}' ORDER BY HistoryMainlineId DESC")

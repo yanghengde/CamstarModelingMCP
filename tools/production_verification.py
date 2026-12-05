@@ -29,7 +29,8 @@ def validate_plan(row, signature):
     outcome = json.loads(row[3]) if row[3] else {}
     if outcome.get('submitted') is not True:
         raise ValueError('没有本机实际提交尝试的持久证据。')
-    if snap.get('service') not in ('Thruput', 'ContainerDefect', 'MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
+    if (snap.get('service') not in ('Thruput', 'ContainerDefect', 'MoveIn', 'MoveStd', 'Close', 'MoveNonStd')
+            and snap.get('service') not in p.AUXILIARY_SERVICES):
         raise ValueError('此原生服务的自动归因尚未核实；须人工核对最终事务。')
     return snap, outcome
 
@@ -47,6 +48,16 @@ async def history_receipt(snap):
         raise ValueError('原生主历史字段不完整。')
     for field in ('HistoryMainlineId','HistoryId','TxnId'):
         p.identifier(h.get(field))
+    if snap['service'] in p.AUXILIARY_SERVICES:
+        from tools.container_auxiliary import receipt
+        if (h.get('ContainerId') != cid or h.get('ContainerName') != snap['body']['container']['name']
+                or h.get('Comments') != snap['body']['comments'] or h.get('TxnTypeName') != snap['service']
+                or h.get('TxnServiceName') != snap['service'] or h.get('TxnParentTypeName')
+                or p.sql_number(h.get('ReversalStatus'), '历史冲销状态', integer=True) != 1):
+            raise ValueError('原生主历史的容器、服务、标记或冲销状态不符。')
+        return {'verified': True, 'source': 'MES committed native history', 'header': h,
+                'details': await receipt(snap, h), 'snapshot_digest': p.digest(snap),
+                'receipt_marker': snap['receipt_marker']}
     status = snap.get('status', {})
     context = snap.get('context') or {}
     step = context.get('step_id') or reference_id(status.get('Step'))

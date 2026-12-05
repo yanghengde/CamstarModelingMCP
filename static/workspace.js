@@ -550,7 +550,7 @@ $('sidebarBackdrop').onclick = closeNavigation;
 document.addEventListener('keydown',event => { if (event.key === 'Escape') closeNavigation(); });
 $('msgs').onclick = event => {
     if (event.target.closest('[data-capabilities]') && !busy && initialized) {
-        send('你具备哪些能力？请根据实际能力目录简要介绍，并说明尚不支持的内容。');
+        send('请查看最新能力清单，列出已接入的范围、尚未完成的能力和待现场验收的项目。');
         return;
     }
     const card = event.target.closest('[data-prompt]');

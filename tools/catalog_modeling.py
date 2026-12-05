@@ -11,13 +11,15 @@ from tools.production_reporting import identifier
 from tools.resources import _list_configuration, reference
 
 
-ExtendedEntity = Literal[
+MaterialEntity = Literal[
     'ProductFamilies', 'Parts', 'PartFamilies', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs',
     'BillTypes', 'SubstitutionReasons',
 ]
-CatalogEntity = ExtendedEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
+ExtendedEntity = MaterialEntity | Literal['Documents', 'DocumentSets']
+MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
+CatalogEntity = MaintenanceEntity | Literal['Documents', 'DocumentSets']
 BrowsableEntity = ExtendedEntity | Literal['BOMs']
-RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows']
+RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents']
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
@@ -25,6 +27,7 @@ EntityService = {
     'BOMs': 'BOMMaint', 'ERPBOMs': 'ERPBOMMaint', 'ResourceBOMs': 'ResourceBOMMaint',
     'BillTypes': 'BillTypeMaint', 'SubstitutionReasons': 'SubstitutionReasonMaint',
     'Workflows': 'WorkflowMaint',
+    'Documents': 'DocumentMaint', 'DocumentSets': 'DocumentSetMaint',
 }
 REVISIONED = {*get_args(RevisionEntity), 'BOMs'}
 ROUTES = {
@@ -44,7 +47,7 @@ def _error(exc):
 
 def _route(entity, operation):
     if entity not in EntityService:
-        raise ValueError('实体不在 Product、Material 和 BOM 工具范围。')
+        raise ValueError('实体不在此目录工具范围。')
     method, suffix = ROUTES[operation]
     return method, f'/api/{entity}{suffix}'
 
@@ -62,10 +65,21 @@ def _body(entity, fields, contract, *, require_fields=False):
     if require_fields and not fields:
         raise ValueError('请提供明确的实体字段。')
     native._check_credentials(fields)
+    if entity == 'Documents' and any(key.casefold() == 'uploadfile' for key in fields):
+        raise ValueError('文件上传需要已核实的部署文件服务。此入口维护文档记录。')
     schema = native.request_body_schema(op, schemas, method, path)
-    payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True)
+    document_set = entity == 'DocumentSets'
+    payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True, odata_deltas=document_set)
+    if document_set:
+        if any(key.endswith('-Expanded') and key != 'documentEntries-Expanded' for key in payload):
+            raise ValueError('文档集仅接受文档条目增量。')
+        if 'documentEntries' in payload and 'documentEntries-Expanded' in payload:
+            raise ValueError('文档条目请明确使用一种表示方式。')
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
+        if document_set and present & {'documentEntries', 'documentEntries-Expanded'}:
+            # Swagger lists both wire forms as required for the same collection.
+            present.update(('documentEntries', 'documentEntries-Expanded'))
         if missing := set(schema.get('required', ())) - present:
             raise ValueError('缺少必填字段 ' + ', '.join(sorted(missing)))
     return payload
@@ -130,7 +144,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
 async def list_catalog_items(
     entity: BrowsableEntity, name: str = '', revision: str | None = None, offset: int = 0, limit: int = 20,
 ) -> str:
-    """分页查询标准 BOM、ERP BOM、资源 BOM、产品族、零件、零件族、资源物料、BOM 类型或替代原因。"""
+    """分页查询目录主数据，包括 BOM、零件、产品族、文档和文档集。"""
     try:
         _route(entity, 'list')
         if revision is not None and entity not in REVISIONED:
@@ -304,7 +318,7 @@ async def revise_catalog_item(
 
 @mcp.tool
 async def update_catalog_maintenance(
-    entity: CatalogEntity, instance_id: str, expected_name: str, fields: dict,
+    entity: MaintenanceEntity, instance_id: str, expected_name: str, fields: dict,
     expected_revision: str | None = None, key_format: native.KeyFormat = 'path',
 ) -> str:
     """按实体选择原生维护服务的 PUT，用于变更包等原生维护字段。普通 CRUD 沿用实体工具。"""
@@ -318,7 +332,7 @@ async def update_catalog_maintenance(
 
 @mcp.tool
 async def perform_catalog_maintenance_event(
-    entity: CatalogEntity, event_name: str | None = None, parameters: list[dict] | None = None, fields: dict | None = None,
+    entity: MaintenanceEntity, event_name: str | None = None, parameters: list[dict] | None = None, fields: dict | None = None,
     instance_id: str | None = None, expected_name: str | None = None, expected_revision: str | None = None,
     key_format: native.KeyFormat = 'path', advanced: bool = False, second_event_name: str | None = None,
     second_parameters: list[dict] | None = None, before_event_data: dict | None = None,

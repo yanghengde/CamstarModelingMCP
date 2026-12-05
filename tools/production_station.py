@@ -145,7 +145,9 @@ async def execute_production_station_transition(plan_id: str, plan_digest: str) 
         with p.db_connect() as db:
             row=db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?',(plan_id,)).fetchone()
         snap=p.checked_plan(row,plan_digest)['snapshot']
-        if snap['service'] not in ('MoveIn','MoveStd','Close','MoveNonStd'):raise ValueError('须使用原容器流转计划。')
+        if (snap['service'] not in ('MoveIn','MoveStd','Close','MoveNonStd')
+                and snap['service'] not in p.AUXILIARY_SERVICES):
+            raise ValueError('须使用原容器流转或附属业务计划。')
     except (ValueError,TypeError,KeyError) as exc:
         return raw_json({'submitted':False,'error':str(exc)})
     return await p.execute_container_throughput(plan_id,plan_digest)
