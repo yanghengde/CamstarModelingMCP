@@ -18,13 +18,33 @@ MaterialEntity = Literal[
 ProductionDefinition = Literal['ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements']
 ProductionReference = Literal['ProcessTimerTypes', 'DispatchRules', 'JobRepairCodes', 'TrainingPlans']
 WorkInstructionEntity = Literal['ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists']
-ExtendedEntity = MaterialEntity | ProductionDefinition | ProductionReference | WorkInstructionEntity | Literal['Documents', 'DocumentSets']
+MaintenanceConfiguration = Literal['Setups', 'MaintenanceClasses', 'MaintenanceReasons', 'DateReqs', 'RecurringDateReqs', 'ThruputReqs']
+EquipmentCatalog = Literal['Carriers', 'CarrierFamilies', 'CarrierGroups', 'CarrierStatusCodes', 'CarrierStatusReasons',
+                           'Tools', 'ToolPlans', 'ToolGroups', 'ToolFamilies', 'Scales', 'ScaleGroups', 'ScaleFamilies']
+ShippingCatalog = Literal['ShipmentDestinations', 'ShipmentDestinationGrps', 'PrinterLabelDefinitions', 'PrintQueues']
+RoutingCatalog = Literal['SchedulingRoutes', 'ERPRoutes', 'BillOfProcesses', 'ProductionProcesses']
+QualityConfiguration = Literal['ChecklistTemplates', 'ResponseSets', 'ProcessModelTemplates', 'ActivityTemplates',
+                               'TriageSpecs', 'TrainingReqGroups', 'StartReasons']
+OrderCatalog = Literal['SalesOrders', 'Customers', 'Vendors', 'OrderTypes', 'Owners']
+IdentityCatalog = Literal['SetupAccesses', 'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses',
+                          'ESigRequirements', 'ESigRoleGroups', 'ESigMeanings', 'ShopFloorSettingses']
+ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReference | WorkInstructionEntity
+                  | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
+                  | QualityConfiguration | OrderCatalog | Literal['Documents', 'DocumentSets'])
+ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
+IdentityCreatableEntity = Literal['ESigMeanings', 'SetupAccesses']
+CatalogCreateEntity = ExtendedEntity | IdentityCreatableEntity
+CatalogUpdateEntity = ExtendedEntity | IdentityCatalog
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
-CatalogEntity = MaintenanceEntity | ExtendedEntity
-BrowsableEntity = ExtendedEntity | Literal['BOMs']
+CatalogEntity = MaintenanceEntity | ExtendedEntity | IdentityCatalog
+DetailEntity = ExtendedEntity | IdentityCatalog
+BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs']
 RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents',
                          'ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements',
-                         'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists']
+                         'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists',
+                         'Setups', 'DateReqs', 'RecurringDateReqs', 'ThruputReqs', 'PrinterLabelDefinitions',
+                         'SchedulingRoutes', 'ERPRoutes', 'BillOfProcesses', 'ProductionProcesses',
+                         'ChecklistTemplates', 'ProcessModelTemplates']
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
@@ -39,8 +59,32 @@ EntityService = {
     'DispatchRules': 'DispatchRuleMaint', 'JobRepairCodes': 'JobRepairCodeMaint',
     'ElectronicProcedures': 'ElectronicProcedureMaint', 'TaskLists': 'TaskListMaint',
     'MfgOrderProcedures': 'MfgOrderProcedureMaint', 'MfgOrderTaskLists': 'MfgOrderTaskListMaint',
+    'Setups': 'SetupMaint', 'SetupAccesses': 'SetupAccessMaint', 'MaintenanceClasses': 'MaintenanceClassMaint',
+    'MaintenanceReasons': 'MaintenanceReasonMaint', 'DateReqs': 'DateReqMaint',
+    'RecurringDateReqs': 'RecurringDateReqMaint', 'ThruputReqs': 'ThruputReqMaint',
+    'Carriers': 'CarrierMaint', 'CarrierFamilies': 'CarrierFamilyMaint', 'CarrierGroups': 'CarrierGroupMaint',
+    'CarrierStatusCodes': 'CarrierStatusCodeMaint', 'CarrierStatusReasons': 'CarrierStatusReasonMaint',
+    'Tools': 'ToolMaint', 'ToolPlans': 'ToolPlanMaint', 'ToolGroups': 'ToolGroupMaint', 'ToolFamilies': 'ToolFamilyMaint',
+    'Scales': 'ScaleMaint', 'ScaleGroups': 'ScaleGroupMaint', 'ScaleFamilies': 'ScaleFamilyMaint',
+    'ShipmentDestinations': 'ShipmentDestinationMaint', 'ShipmentDestinationGrps': 'ShipmentDestinationGrpMaint',
+    'PrinterLabelDefinitions': 'PrinterLabelDefinitionMaint', 'PrintQueues': 'PrintQueueMaint',
+    'SchedulingRoutes': 'SchedulingRouteMaint', 'ERPRoutes': 'ERPRouteMaint',
+    'BillOfProcesses': 'BillOfProcessMaint', 'ProductionProcesses': 'ProductionProcessMaint',
+    'ChecklistTemplates': 'ChecklistTemplateMaint', 'ResponseSets': 'ResponseSetMaint',
+    'ProcessModelTemplates': 'ProcessModelTemplateMaint', 'ActivityTemplates': 'ActivityTemplateMaint',
+    'TriageSpecs': 'TriageSpecMaint', 'TrainingReqGroups': 'TrainingReqGroupMaint',
+    'ShopFloorSettingses': 'ShopFloorSettingsMaint', 'StartReasons': 'StartReasonMaint', 'ReleaseReasons': 'ReleaseReasonMaint',
+    'SalesOrders': 'SalesOrderMaint', 'Customers': 'CustomerMaint', 'Vendors': 'VendorMaint',
+    'OrderTypes': 'OrderTypeMaint', 'Owners': 'OwnerMaint',
+    'Employees': 'EmployeeMaint', 'EmployeeGroups': 'EmployeeGroupMaint', 'Roles': 'RoleMaint',
+    'RolePermissionses': 'RolePermissionsMaint', 'ESigRequirements': 'ESigRequirementMaint',
+    'ESigRoleGroups': 'ESigRoleGroupMaint', 'ESigMeanings': 'ESigMeaningMaint',
 }
 REVISIONED = {*get_args(RevisionEntity), 'BOMs'}
+IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
+IDENTITY_FIELDS = ('InstanceID', 'Name')
+IDENTITY_METADATA = {'description': 'Description', 'notes': 'Notes'}
+WRITABLE_CATALOG_ENTITIES = frozenset(value for group in get_args(ExtendedEntity) for value in get_args(group))
 INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
                        'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
@@ -50,6 +94,14 @@ DELTA_COLLECTIONS = {
     'ElectronicProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'MfgOrderProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'TaskLists': ('tasks', 'variantTasks'), 'MfgOrderTaskLists': ('tasks', 'variantTasks'),
+    'ProductionProcesses': ('eProcedureDetails',), 'BillOfProcesses': ('billOfProcessOverrides',),
+    'ChecklistTemplates': ('checklistEntries',),
+    'CarrierGroups': ('entries', 'groups'), 'ToolPlans': ('details',),
+    'ShipmentDestinationGrps': ('entries', 'groups'), 'PrinterLabelDefinitions': ('labelTags',),
+    'SchedulingRoutes': ('routeSteps',), 'ERPRoutes': ('routeSteps',),
+    'ProcessModelTemplates': ('details', 'organizations', 'onCompleteRules', 'onStartRules'),
+    'ActivityTemplates': ('details', 'organizations', 'onExecuteRules'),
+    'TriageSpecs': ('triageSpecDetails', 'businessRules'), 'TrainingReqGroups': ('entries', 'groups'),
 }
 ROUTES = {
     'list': ('GET', ''), 'get': ('GET', '/{key}'), 'count': ('GET', '/$count'),
@@ -64,6 +116,77 @@ def _native_service(entity):
 
 def _error(exc):
     return raw_json({'submission_state': 'not_submitted', 'error': str(exc)})
+
+
+def _require_writable_catalog(entity):
+    if entity not in WRITABLE_CATALOG_ENTITIES:
+        raise ValueError('该实体未开放目录写入。')
+
+
+async def _identity_record(entity, ref, fields):
+    ctx = ReadContext(1)
+    params = {'$select': ','.join(fields)}
+    instance_id = ref.get('InstanceID')
+    if instance_id is None:
+        params.update({'$top': 2, '$filter': "Name eq '" + ref['Name'].replace("'", "''") + "'"})
+        found = await ctx.get(entity, params=params)
+        rows = found.get('value')
+        if _has_next_link(found) or not isinstance(rows, list) or len(rows) != 1:
+            raise ValueError('名称查询未唯一匹配。')
+        data = rows[0]
+    else:
+        data = await ctx.get(entity, instance_id, params)
+    if not isinstance(data, dict):
+        raise ValueError('目录项响应须为对象。')
+    actual_id = identifier(data.get('InstanceID'))
+    if (_has_next_link(data) or not data.get('Name') or ref.get('Name', data['Name']) != data['Name']
+            or instance_id is not None and actual_id != instance_id or not set(fields) <= data.keys()):
+        raise ValueError('目录返回身份或指定字段不完整。')
+    return {key: data[key] for key in fields}
+
+
+def _identity_metadata_fields(fields, *, creating=False):
+    allowed = set(IDENTITY_METADATA)
+    if creating:
+        allowed.add('name')
+    if not fields or any(not isinstance(key, str) or key.casefold() not in allowed for key in fields):
+        raise ValueError('管理目录只接受 description、notes；创建定义时另提供 name。')
+    if any(not isinstance(value, str) for value in fields.values()):
+        raise ValueError('管理目录描述和备注须使用明确文本，清空请使用空字符串。')
+
+
+async def _update_identity_metadata(entity, instance_id, expected_name, fields, expected_revision):
+    if expected_revision is not None:
+        raise ValueError('该管理资料按名称管理。')
+    _identity_metadata_fields(fields)
+    contract = await _contract(entity, 'update')
+    target = {'InstanceID': identifier(instance_id), 'Name': _nonempty(expected_name, 'expected_name')}
+    body = _body(entity, {'name': target['Name'], **fields}, contract, require_fields=True)
+    changes = {IDENTITY_METADATA[key.casefold()]: value for key, value in body.items() if key.casefold() != 'name'}
+    projection = (*IDENTITY_FIELDS, 'IsFrozen', 'InstanceLocked', *changes)
+    before = await _identity_record(entity, target, projection)
+    if before['IsFrozen'] is not False or before['InstanceLocked'] is not False:
+        raise ValueError('该对象已冻结、锁定或状态未知。')
+    if all(before[key] == value for key, value in changes.items()):
+        return raw_json({'entity': entity, 'instance_id': instance_id, 'submission_state': 'not_needed', 'readback': before})
+    method, template, _, _ = contract
+    path = template.format(key=instance_id)
+    response = await request(method, path, body=body, response_formatter=raw_json)
+    outcome = {'entity': entity, 'instance_id': instance_id, 'route': path, 'submission_state': 'unknown', 'verified': False}
+    if response.startswith(('❌', 'Error')):
+        return raw_json({**outcome, 'readback_required': True})
+    try:
+        after = await _identity_record(entity, target, projection)
+        checks = {key: after[key] == value for key, value in changes.items()}
+        ack = response.startswith('✅ PUT succeeded (HTTP 204, empty body).')
+        if not ack:
+            envelope = json.loads(response)
+            ack = isinstance(envelope, dict) and not (envelope.get('error') or envelope.get('ErrorCode'))
+        outcome.update(readback=after, field_checks=checks,
+                       submission_state='acknowledged' if ack else 'unknown', verified=ack and all(checks.values()))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        outcome['readback_required'] = True
+    return raw_json(outcome)
 
 
 def _route(entity, operation):
@@ -183,7 +306,10 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
             ref = {'InstanceID': instance_id} if instance_id else {'Name': name}
             if revision is not None:
                 ref['Revision'] = revision
-            result['readback'] = await ReadContext(2).resolve(entity, ref, revisioned=entity in REVISIONED)
+            if entity in IDENTITY_ENTITIES:
+                result['readback'] = await _identity_record(entity, ref, (*IDENTITY_FIELDS, *IDENTITY_METADATA.values()))
+            else:
+                result['readback'] = await ReadContext(2).resolve(entity, ref, revisioned=entity in REVISIONED)
     except ValueError as exc:
         result['readback_error'] = str(exc)
     return raw_json(result)
@@ -193,11 +319,13 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
 async def list_catalog_items(
     entity: BrowsableEntity, name: str = '', revision: str | None = None, offset: int = 0, limit: int = 20,
 ) -> str:
-    """分页查询目录主数据，包括 BOM、物料、文档、作业指导、任务清单、过程计时器、配方和培训定义。"""
+    """分页查询 Modeling 目录。人员、权限、签名及现场设置仅返回名称和实例ID。"""
     try:
         _route(entity, 'list')
         if revision is not None and entity not in REVISIONED:
             raise ValueError('该实体按名称管理，无版本筛选。')
+        if entity in IDENTITY_ENTITIES:
+            return await _list_configuration(entity, 'rows', name, offset, limit, select=IDENTITY_FIELDS)
         return await _list_configuration(entity, 'rows', name, offset, limit, revision=revision)
     except (ValueError, TypeError) as exc:
         return _error(exc)
@@ -205,7 +333,7 @@ async def list_catalog_items(
 
 @mcp.tool
 async def get_catalog_item(
-    entity: ExtendedEntity, name: str = '', revision: str | None = None, instance_id: str | None = None,
+    entity: DetailEntity, name: str = '', revision: str | None = None, instance_id: str | None = None,
     include_details: bool = False,
 ) -> str:
     """读取目录实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。作业指导和任务清单可用include_details展开明细。"""
@@ -213,6 +341,11 @@ async def get_catalog_item(
         _route(entity, 'get')
         ref = reference(name, identifier(instance_id) if instance_id is not None else None, revision)
         ctx = ReadContext(3 if include_details else 2)
+        if entity in IDENTITY_ENTITIES:
+            if revision is not None:
+                raise ValueError('该管理资料按名称管理。')
+            fields = (*IDENTITY_FIELDS, *IDENTITY_METADATA.values()) if include_details else IDENTITY_FIELDS
+            return raw_json({'entity': entity, 'data': await _identity_record(entity, ref, fields), 'complete': True})
         data = await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
         if include_details:
             field = INSTRUCTION_DETAILS.get(entity)
@@ -294,6 +427,8 @@ async def request_catalog_selection_values(
 ) -> str:
     """读取目录选择值。Products 和 ProductTypes 的普通表单沿用各自既有入口，maintenance=true 使用原生维护表单。"""
     try:
+        if entity in IDENTITY_ENTITIES:
+            raise ValueError('该实体仅提供名称和实例ID查询。')
         if maintenance:
             return await native.invoke(_native_service(entity), 'selection_values', fields,
                                        selection_values_expression=selection_values_expression)
@@ -316,9 +451,13 @@ async def request_catalog_selection_values(
 
 
 @mcp.tool
-async def create_catalog_item(entity: ExtendedEntity, fields: dict) -> str:
+async def create_catalog_item(entity: CatalogCreateEntity, fields: dict) -> str:
     """创建新增目录实体。按现场契约填写字段，版本化实体须提供版本。同名版本系列走专用升版入口。"""
     try:
+        if entity in get_args(IdentityCreatableEntity):
+            _identity_metadata_fields(fields, creating=True)
+        else:
+            _require_writable_catalog(entity)
         contract = await _contract(entity, 'create')
         body = _body(entity, fields, contract, require_fields=True)
         name = _nonempty(_value(body, 'name'), 'name')
@@ -334,10 +473,13 @@ async def create_catalog_item(entity: ExtendedEntity, fields: dict) -> str:
 
 @mcp.tool
 async def update_catalog_item(
-    entity: ExtendedEntity, instance_id: str, expected_name: str, fields: dict, expected_revision: str | None = None,
+    entity: CatalogUpdateEntity, instance_id: str, expected_name: str, fields: dict, expected_revision: str | None = None,
 ) -> str:
-    """按 InstanceID、当前名称和适用版本修改新增目录实体，只提交明确字段。"""
+    """按 ID 和预期名称修改目录。员工、权限、签名及现场设置仅支持描述和备注，按原 ID 核实。"""
     try:
+        if entity in IDENTITY_ENTITIES:
+            return await _update_identity_metadata(entity, instance_id, expected_name, fields, expected_revision)
+        _require_writable_catalog(entity)
         contract = await _contract(entity, 'update')
         body = _body(entity, fields, contract, require_fields=True)
         target = await _target(entity, instance_id, expected_name, expected_revision)
@@ -361,6 +503,7 @@ async def delete_catalog_item(
 ) -> str:
     """删除新增目录实体的明确实例。标准 BOM 整份删除使用 prepare_bom_change(action=delete)。"""
     try:
+        _require_writable_catalog(entity)
         method, path, _, _ = await _contract(entity, 'delete')
         await _target(entity, instance_id, expected_name, expected_revision)
         return await _submit(entity, method, path.format(key=instance_id), None, instance_id=instance_id)

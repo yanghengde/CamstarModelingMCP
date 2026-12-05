@@ -14,8 +14,20 @@
 
 每阶段先核对现场 Swagger，再验证 MCP 注册、参数、写入请求和结果回读。真实 MES 写入另用明确的现场样本验收。
 
-## 阶段 1 进度
+## 阶段 1–7 开发进度
 
-四类对象已接入现有目录工具，支持查询、选择值、新建、更新、删除和显式升版。`get_catalog_item(include_details=true)` 展开作业指导明细或任务项。电子作业指导核对 `TaskLists` 固定版本，工单作业程序核对 `MfgOrderTaskLists` 固定版本。各集合接受完整列表或 Swagger 定义的增量形式。
+七个阶段共覆盖 52 类 Modeling 实体。43 类复用现有查询、选择值和写入入口，可升版的对象使用版本入口。其余 9 类新增描述和备注维护，列表提供名称及实例 ID，详情可展开描述和备注。`ReleaseReasons` 保留现有生产原因列表，目录工具提供详情及维护。
 
-现场四类集合查询成功，当前账号可见的样本均为空。新增建模写入、非空明细及 Spec、工单联动待现场验收。后续阶段按表推进。
+| 阶段 | 已接入的范围 |
+|---|---|
+| 1 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists`。可展开明细，按固定版本校验作业指导与任务清单的引用。 |
+| 2 | `Setups`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs`。`SetupAccesses` 支持创建未绑定定义及维护描述与备注。 |
+| 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies`。 |
+| 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。 |
+| 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses`。 |
+| 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 支持描述与备注维护。`ESigMeanings` 也支持创建未绑定定义。 |
+| 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`。 |
+
+现场 52 份契约已核对。建模请求通过契约校验，真实写入、复杂引用和明细增量、权限改动、现场事务联动仍待验收或单独封装。现有载具、工单、质量和发运事务继续使用各自的业务入口。
+
+管理类对象按实际实例 ID、当前名称和冻结/锁定状态定位，单次写入后回读原字段。成员与权限授予、登录配置、签名规则、系统连接参数及管理对象删除仍待专用事务和现场验收。

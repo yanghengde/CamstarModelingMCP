@@ -40,7 +40,7 @@ async def list_resource_groups(name: str = '', offset: int = 0, limit: int = 20)
     return await _list_configuration('ResourceGroups', 'groups', name, offset, limit)
 
 
-async def _list_configuration(entity, result_key, name, offset, limit, *, revision=None):
+async def _list_configuration(entity, result_key, name, offset, limit, *, revision=None, select=None):
     out = {'source': f'Modeling/{entity}', 'complete': True, 'warnings': []}
     if entity in {'Resources', 'ResourceGroups'}:
         out['note'] = NOTE
@@ -48,6 +48,8 @@ async def _list_configuration(entity, result_key, name, offset, limit, *, revisi
         fail(out, 'limit 应为 1..100，offset >= 0。')
         return raw_json(out)
     params = {'$top': limit + 1, '$skip': offset, '$orderby': 'Name,InstanceID'}
+    if select is not None:
+        params['$select'] = ','.join(select)
     filters = [
         field + " eq '" + value.strip().replace("'", "''") + "'"
         for field, value in (('Name', name), ('Revision', revision)) if value and value.strip()
@@ -61,6 +63,10 @@ async def _list_configuration(entity, result_key, name, offset, limit, *, revisi
             raise ValueError('响应缺少 value 列表。')
         more = len(rows) > limit or _has_next_link(data)
         page = rows[:limit]
+        if select is not None:
+            if any(not isinstance(row, dict) or not all(row.get(key) for key in select) for row in page):
+                raise ValueError('目录响应缺少指定的身份字段。')
+            page = [{key: row[key] for key in select} for row in page]
         out.update({result_key: page}, offset=offset, limit=limit, has_more=more,
                    next_offset=offset + len(page) if more and page else None, complete=not more and offset == 0)
         if more and not page:
