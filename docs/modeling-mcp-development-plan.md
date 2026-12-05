@@ -25,7 +25,7 @@
 | 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies` 独立维护，支持组成员、层级、载具状态原因、工装计划及称重范围的核对与回读。 |
 | 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。支持展开并回读发运目的地组成员及标签字段。 |
 | 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses` 共用独立目录维护和升版入口。已接入明细增量、引用校验和实例回读。生产过程仍受现场查询错误及原生维护权限限制。 |
-| 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。可展开检查表条目、响应、模板规则和培训组成员，响应集支持增量提交。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 可独立建档、查询、修改和删除。配置项包括员工角色、组成员、角色权限、电子签名规则、现场默认工艺与开工原因等。 |
+| 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。质量模板支持检查表、响应、流程规则与分流明细的引用校验、增量提交和回读。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 可独立建档、查询、修改和删除。 |
 | 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`。客户联系人、供应商物料和订单类型发料条件支持明细展开和增量提交。 |
 
 现场 52 份契约已核对。各阶段复用现有目录工具。提交已开放的集合变更后，工具尝试展开实际实例上的对应集合，并标明分页是否完整。现场接口返回空列表的对象仍需非空样本验证，真实 MES 写入、复杂引用和事务联动均需现场验收。
@@ -88,3 +88,17 @@
 查询用 `list_catalog_items`、`get_catalog_item`、`count_catalog_items`。维护用 `create_catalog_item`、`update_catalog_item` 和 `delete_catalog_item`。这十二类对象在现场契约中按名称管理。组成员、父子资源及状态原因是原生结构集合，查询用 `detail_fields`，写入局部调整可使用对应的 `-Expanded` 字段。工装计划用 `Details` 读取，用 `details-Expanded` 提交明细变更。
 
 现场可读取载具及载具状态码实例，其余对象本轮只读查询无可见样本。真实配置写入、载具现场流转及称重应用效果仍待现场验收。
+
+### 质量模板与分流配置
+
+| 目录实体 | 独立维护范围 |
+|---|---|
+| `ChecklistTemplates` | 条目文字、必填设置、响应控制及响应集引用。使用 `checklistEntries-Expanded` 提交条目增量。 |
+| `ResponseSets` | 响应标签与响应值。支持 `responses-Expanded`。 |
+| `ProcessModelTemplates` | 流程明细、组织、负责人角色及开始和完成规则。支持现场 EDM 声明的活动、阶段、计划和流程明细类型及其规则。 |
+| `ActivityTemplates` | 活动配置、内嵌检查表、数据采集定义和执行规则。 |
+| `TriageSpecs` | 分流目标类别、责任人、角色、检查表模板和业务规则。同一提交的目标类别不能重复。 |
+
+使用现有目录工具查询、新建、更新和删除，`ChecklistTemplates` 和 `ProcessModelTemplates` 另支持升版和切换当前版本。用 `get_catalog_contract(schema_name="ProcessObjectChanges")` 查看可用明细类型。规则字段使用原生名称 `onStartRules`、`onCompleteRules`、`onExecuteRules`。组织和分流业务规则使用普通集合读取，活动内的 `Checklist` 可展开其条目。
+
+现场写入契约未开放分流明细的 `AutoRoute`、`CARRequired` 和 `ProcessModel`，流程嵌套审批表的写入也未接入。五类目录查询成功但当前账号未查到可见实例。本轮验证了请求体与只读接口，逐项保存和事件执行效果仍需现场样本验收。

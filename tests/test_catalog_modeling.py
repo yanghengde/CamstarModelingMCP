@@ -483,6 +483,78 @@ def test_tool_plan_checks_limits_and_resolves_tool_requirements(monkeypatch):
     assert row['toolFamily']['instanceId'] == row['toolGroup']['instanceId'] == ID
 
 
+def test_quality_flow_accepts_edm_activity_rules_and_checks_scope(monkeypatch):
+    text = {'type': 'string'}
+    number = {'type': 'integer'}
+    ref = {'$ref': '#/components/schemas/ProcessObjectChanges'}
+    schema = {'type': 'object', 'required': ['name', 'revision'], 'properties': {
+        'name': text, 'revision': text, 'details': {'type': 'array', 'items': ref},
+    }}
+    schemas = {
+        'ProcessObjectChanges': {'type': 'object', 'required': ['name'], 'properties': {'name': text}},
+        'BusinessRuleDataChanges': {'type': 'object', 'required': ['contextType', 'scope'], 'properties': {
+            'contextType': number, 'scope': number, 'businessRuleToLoad': {
+                'type': 'object', 'properties': {'name': text},
+            },
+        }},
+    }
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract',
+                        AsyncMock(return_value=('POST', '/api/ProcessModelTemplates', op, schemas)))
+    monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
+    resolved = AsyncMock(return_value={'Name': 'Inspect', 'InstanceID': ID})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolved)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    rule = {'scope': 1, 'contextType': 2, 'businessRuleToLoad': {'name': 'Inspect'}}
+    activity = {'name': 'Step', '@odata.type': '#modeling.ActivityChanges', 'onExecuteRules': [rule]}
+    fields = {'name': 'Flow', 'revision': 'A', 'details': [activity]}
+    run(catalog.create_catalog_item('ProcessModelTemplates', fields))
+    assert resolved.await_args.args == ('BusinessRules', {'Name': 'Inspect'})
+    body = submit.await_args.args[3]
+    assert body['details'][0]['onExecuteRules'][0]['businessRuleToLoad']['instanceId'] == ID
+    assert run(catalog.create_catalog_item('ProcessModelTemplates', {
+        **fields, 'details': [{**activity, 'onExecuteRules': [{**rule, 'scope': 3}]}],
+    }))['submission_state'] == 'not_submitted'
+    submit.assert_awaited_once()
+
+
+def test_quality_detail_reads_exact_edm_names_and_inline_checklist(monkeypatch):
+    base = {'InstanceID': ID, 'Name': 'Inspect'}
+    read = AsyncMock(side_effect=[json.dumps(base), json.dumps({
+        **base, 'Organizations': [], 'onExecuteRules': [], 'Checklist': {'ChecklistEntries': []},
+    })])
+    monkeypatch.setattr(process_context, 'request', read)
+    result = run(catalog.get_catalog_item('ActivityTemplates', instance_id=ID,
+                                         detail_fields=['Organizations', 'OnExecuteRules', 'Checklist']))
+    assert result['complete'] and result['data']['Checklist']['ChecklistEntries'] == []
+    assert read.await_args.kwargs['params'] == {
+        '$select': 'InstanceID,Name,Organizations,onExecuteRules,Checklist',
+        '$expand': 'onExecuteRules,Checklist($expand=ChecklistEntries)',
+    }
+
+
+def test_triage_configuration_resolves_owner_role_and_fixed_checklist(monkeypatch):
+    lookup = AsyncMock(side_effect=[
+        {'Name': 'Operator', 'InstanceID': ID, 'IsFrozen': False},
+        {'Name': 'Reviewer', 'InstanceID': ID, 'IsFrozen': False},
+    ])
+    monkeypatch.setattr(catalog, '_identity_record', lookup)
+    resolve = AsyncMock(side_effect=[
+        {'Name': 'Inspect', 'InstanceID': ID, 'Revision': 'B'}, {'Name': 'Rule', 'InstanceID': ID},
+    ])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    detail = {'toCategory': 2, 'owner': {'name': 'Operator'}, 'role': {'name': 'Reviewer'},
+              'checklistTemplate': {'name': 'Inspect', 'revision': 'B'}}
+    fields = {'triageSpecDetails': [detail], 'businessRules': [{'name': 'Rule'}]}
+    asyncio.run(catalog._check_catalog_references('TriageSpecs', fields))
+    assert [call.args[0] for call in lookup.await_args_list] == ['Employees', 'Roles']
+    assert resolve.await_args_list[0].args == ('ChecklistTemplates', {'Name': 'Inspect', 'Revision': 'B'})
+    assert detail['checklistTemplate']['revision'] == 'B' and detail['checklistTemplate']['useROR'] is False
+    with pytest.raises(ValueError, match='类别不能重复'):
+        catalog._validate_quality_definition({'triageSpecDetails': [detail, detail]}, 'POST', {})
+
+
 def test_identity_catalog_projects_server_rows_and_blocks_sensitive_fields(monkeypatch):
     row = {'Name': 'Operator', 'InstanceID': ID, 'Password': 'not-for-display'}
     read = AsyncMock(side_effect=[json.dumps({'value': [row]}), json.dumps(row)])
