@@ -23,6 +23,14 @@
 
 主数据引用字段为 `factory / resource_type / resource_family / maintenance_class / status_model / vendor`，须明确存在的对象名称；已有设备的状态模型迁移不在普通资料修改中替换。资料字段长度按现场持久契约校验，厂商型号和序列号最多30个UTF-16字符单元，Run最多30，设备名最多100。
 
+## 保养完成与维修事务
+
+- 已完成的简单保养使用 `prepare_resource_maintenance_completion`。须指定设备、已激活的保养要求及固定版本。限空检查表、无采集、签名、文档及关联维修任务。原生预检确认只完成指定要求，核实检查原生历史及该维护状态的事务号和完成时间。
+- 现场维修使用 `prepare_resource_repair`，按实际动作分别选择 `create`、`assign`、`acknowledge`、`clock_on`、`clock_off` 或 `complete`。开单指定维修模型和编号规则，后续按明确的维修单操作。派工、接单及计时指定技术员。完工须结束计时并提供阶段要求的代码。
+- 所有动作共用 `execute_resource_change` 和 `reconcile_resource_change`。以同一计划提交一次，核对原生主历史、任务状态及适用的技术员明细。维修限单一独立设备、单阶段和单技术员。维修完工和设备复机需要分别确认。
+
+请求体已按现场 Swagger 校验。当前环境未找到维修任务或已激活保养要求样本，现场写入仍待验收。JobControls 列表及计数仍返回 MES 错误 2424886，按 ID 查询的权限错误 13369354 见既有探测记录。
+
 ## 两个不同的“激活”概念
 
 `ResourceActivation` 激活的是设备的维护要求，不等于开机、Up或生产就绪。其 `maintenance_req_kind` 明确为 `date / recurring_date / throughput`；未新建维护要求，不覆盖维护类激活。日期要求启用和停用已现场验证，另外两类的到期/吞吐触发规则未验收。

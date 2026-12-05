@@ -250,20 +250,30 @@
         "resource"
       ],
       "status": "partial",
+      "field_validation_pending": true,
       "priority": "P2",
-      "current": "设备维护状态可读。支持已激活且无检查表、采集、签名或文档要求的保养完成计划。维修工单资料、模型、阶段及原因码已接入 Modeling 目录维护。",
-      "missing": "已确认现场维修开单、派工、计时和完工的 Shopfloor 契约，仍需核实状态迁移和历史回执。保养请求未接入，保养完成待写入验收，JobControls 受 MES 查询与权限错误阻塞。",
+      "current": "独立设备的维修开单、派工、接单、开始与停止计时、完工已接入原生计划、单次提交及历史核实。简单保养完成增加原生预检及历史明细核对。维修工单、模型、阶段及原因码可通过建模目录维护。",
+      "missing": "维修及保养完成待隔离样本写入验收。保养请求、带附加要求的保养和多阶段或多技术员维修未接入。JobControls 列表及计数仍受 MES 错误阻塞，按 ID 查询有既有权限阻塞记录。",
       "contracts": [
         "Modeling/MaintenanceReqs",
         "Shopfloor/CompleteMaintenance",
+        "Shopfloor/JobCreate",
+        "Shopfloor/JobAssign",
+        "Shopfloor/JobAcknowledge",
+        "Shopfloor/JobClockOn",
+        "Shopfloor/JobClockOff",
+        "Shopfloor/JobComplete",
         "Query/GetMaintenanceStatuses"
       ],
       "code": [
         "tools/resources.py",
+        "tools/resource_operations.py",
+        "tools/resource_execution.py",
+        "tools/repair_jobs.py",
         "tools/catalog_modeling.py",
         "core/tool_catalog.py"
       ],
-      "next_step": "核实保养要求、状态与完成后历史。"
+      "next_step": "用隔离设备、简单维修模型和已激活保养要求验收原生写入及回执。"
     },
     {
       "id": "G09",
@@ -6991,6 +7001,1405 @@
           "read_only_fields": []
         },
         "CombineShopfloorPerformEventModel": {
+          "required": [],
+          "fields": [
+            "event",
+            "inputData"
+          ],
+          "read_only_fields": []
+        }
+      }
+    },
+    "Shopfloor/JobCreate": {
+      "source_path": "/swagger/JobCreate/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "ba8f6c94c3379d5f7c49822287cd3cb27078f77c31e46973f21aa7d304d22d1d",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/JobCreate",
+          "body_refs": [
+            "#/components/schemas/JobCreate"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobCreate/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCreateShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobCreate({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCreateAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobCreate/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCreateAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobCreate/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCreateAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobCreate/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/JobCreate"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobCreate({key})",
+          "body_refs": [
+            "#/components/schemas/JobCreate"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobCreate/{key}",
+          "body_refs": [
+            "#/components/schemas/JobCreate"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "JobCreate": {
+          "required": [
+            "jobModel",
+            "resource"
+          ],
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "autoClockOff",
+            "autoClockOn",
+            "autoCompleteMaintenance",
+            "calledByTransactionTask",
+            "causeCode",
+            "checklist",
+            "checklistSelection",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "estimatedDuration",
+            "expectedStartDate",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "isSimpleMode",
+            "job",
+            "jobModel",
+            "jobModelDetailDocumentSet",
+            "jobModelDocumentSet",
+            "jobOrder",
+            "jobOrderNumberingRule",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "liveRelayInfo",
+            "maintenanceStatuses",
+            "materialList",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "remainingProcessTime",
+            "repairCode",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "resource",
+            "resourceFamily",
+            "resourceGroup",
+            "resourceStatusDetails",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "serviceDetails",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "stage",
+            "stageSequence",
+            "strSplitResult",
+            "symptomCode",
+            "taskContainer",
+            "taskTime",
+            "technicians",
+            "techniciansSelection",
+            "toStage",
+            "toStageSequence",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "updateThruputOnChildRes",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "checklistSelection",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "maintenanceStatuses",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "techniciansSelection",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        },
+        "JobCreateAdvancedPerformEventModel": {
+          "required": [],
+          "fields": [
+            "afterEventData",
+            "beforeEventData",
+            "firstEvent",
+            "secondEvent"
+          ],
+          "read_only_fields": []
+        },
+        "JobCreateShopfloorPerformEventModel": {
+          "required": [],
+          "fields": [
+            "event",
+            "inputData"
+          ],
+          "read_only_fields": []
+        }
+      }
+    },
+    "Shopfloor/JobAssign": {
+      "source_path": "/swagger/JobAssign/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "11cdd687730f62d81da122b29a9d4c674985d2ba5e4212ced48a0f706819799e",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/JobAssign",
+          "body_refs": [
+            "#/components/schemas/JobAssign"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAssign/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAssignShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAssign({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAssignAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAssign/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAssignAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAssign/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAssignAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAssign/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/JobAssign"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobAssign({key})",
+          "body_refs": [
+            "#/components/schemas/JobAssign"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobAssign/{key}",
+          "body_refs": [
+            "#/components/schemas/JobAssign"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "JobAssign": {
+          "required": [
+            "jobOrder",
+            "resource"
+          ],
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "autoClockOff",
+            "autoClockOn",
+            "autoCompleteMaintenance",
+            "calledByTransactionTask",
+            "causeCode",
+            "checklist",
+            "checklistSelection",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "estimatedDuration",
+            "expectedStartDate",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "isSimpleMode",
+            "job",
+            "jobModel",
+            "jobModelDetailDocumentSet",
+            "jobModelDocumentSet",
+            "jobOrder",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "liveRelayInfo",
+            "maintenanceStatuses",
+            "materialList",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "remainingProcessTime",
+            "repairCode",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "resource",
+            "resourceFamily",
+            "resourceGroup",
+            "resourceStatusDetails",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "serviceDetails",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "stage",
+            "stageSequence",
+            "strSplitResult",
+            "symptomCode",
+            "taskContainer",
+            "taskTime",
+            "technicians",
+            "techniciansSelection",
+            "toStage",
+            "toStageSequence",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "updateThruputOnChildRes",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "checklistSelection",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "maintenanceStatuses",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "techniciansSelection",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        },
+        "JobAssignAdvancedPerformEventModel": {
+          "required": [],
+          "fields": [
+            "afterEventData",
+            "beforeEventData",
+            "firstEvent",
+            "secondEvent"
+          ],
+          "read_only_fields": []
+        },
+        "JobAssignShopfloorPerformEventModel": {
+          "required": [],
+          "fields": [
+            "event",
+            "inputData"
+          ],
+          "read_only_fields": []
+        }
+      }
+    },
+    "Shopfloor/JobAcknowledge": {
+      "source_path": "/swagger/JobAcknowledge/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "f453d2bbb032643c83a9e500ea9e5deff6d6000ba6474ff651fa8239256834b6",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/JobAcknowledge",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledge"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAcknowledge/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledgeShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAcknowledge({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledgeAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAcknowledge/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledgeAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAcknowledge/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledgeAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobAcknowledge/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledge"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobAcknowledge({key})",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledge"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobAcknowledge/{key}",
+          "body_refs": [
+            "#/components/schemas/JobAcknowledge"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "JobAcknowledge": {
+          "required": [
+            "jobOrder",
+            "resource"
+          ],
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "autoClockOff",
+            "autoClockOn",
+            "autoCompleteMaintenance",
+            "calledByTransactionTask",
+            "causeCode",
+            "checklist",
+            "checklistSelection",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "estimatedDuration",
+            "expectedStartDate",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "isSimpleMode",
+            "job",
+            "jobModel",
+            "jobModelDetailDocumentSet",
+            "jobModelDocumentSet",
+            "jobOrder",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "liveRelayInfo",
+            "maintenanceStatuses",
+            "materialList",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "remainingProcessTime",
+            "repairCode",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "resource",
+            "resourceFamily",
+            "resourceGroup",
+            "resourceStatusDetails",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "serviceDetails",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "stage",
+            "stageSequence",
+            "strSplitResult",
+            "symptomCode",
+            "taskContainer",
+            "taskTime",
+            "technicians",
+            "techniciansSelection",
+            "toStage",
+            "toStageSequence",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "updateThruputOnChildRes",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "checklistSelection",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "maintenanceStatuses",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "techniciansSelection",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        },
+        "JobAcknowledgeAdvancedPerformEventModel": {
+          "required": [],
+          "fields": [
+            "afterEventData",
+            "beforeEventData",
+            "firstEvent",
+            "secondEvent"
+          ],
+          "read_only_fields": []
+        },
+        "JobAcknowledgeShopfloorPerformEventModel": {
+          "required": [],
+          "fields": [
+            "event",
+            "inputData"
+          ],
+          "read_only_fields": []
+        }
+      }
+    },
+    "Shopfloor/JobClockOn": {
+      "source_path": "/swagger/JobClockOn/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "6bcbb3ab05399690603fbdd1d833790387682dd50c36bb1a18a75a97e566c718",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/JobClockOn",
+          "body_refs": [
+            "#/components/schemas/JobClockOn"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOn/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOnShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOn({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOnAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOn/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOnAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOn/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOnAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOn/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/JobClockOn"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobClockOn({key})",
+          "body_refs": [
+            "#/components/schemas/JobClockOn"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobClockOn/{key}",
+          "body_refs": [
+            "#/components/schemas/JobClockOn"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "JobClockOn": {
+          "required": [
+            "jobOrder",
+            "resource"
+          ],
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "autoClockOff",
+            "autoClockOn",
+            "autoCompleteMaintenance",
+            "calledByTransactionTask",
+            "causeCode",
+            "checklist",
+            "checklistSelection",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "estimatedDuration",
+            "expectedStartDate",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "isSimpleMode",
+            "job",
+            "jobModel",
+            "jobModelDetailDocumentSet",
+            "jobModelDocumentSet",
+            "jobOrder",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "liveRelayInfo",
+            "maintenanceStatuses",
+            "materialList",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "remainingProcessTime",
+            "repairCode",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "resource",
+            "resourceFamily",
+            "resourceGroup",
+            "resourceStatusDetails",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "serviceDetails",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "stage",
+            "stageSequence",
+            "strSplitResult",
+            "symptomCode",
+            "taskContainer",
+            "taskTime",
+            "technicians",
+            "techniciansSelection",
+            "toStage",
+            "toStageSequence",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "updateThruputOnChildRes",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "checklistSelection",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "maintenanceStatuses",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "techniciansSelection",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        },
+        "JobClockOnAdvancedPerformEventModel": {
+          "required": [],
+          "fields": [
+            "afterEventData",
+            "beforeEventData",
+            "firstEvent",
+            "secondEvent"
+          ],
+          "read_only_fields": []
+        },
+        "JobClockOnShopfloorPerformEventModel": {
+          "required": [],
+          "fields": [
+            "event",
+            "inputData"
+          ],
+          "read_only_fields": []
+        }
+      }
+    },
+    "Shopfloor/JobClockOff": {
+      "source_path": "/swagger/JobClockOff/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "ac01380ba43f00dea8bc51e00801a4bd8260e8b23da431f1095efe31fb361e37",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/JobClockOff",
+          "body_refs": [
+            "#/components/schemas/JobClockOff"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOff/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOffShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOff({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOffAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOff/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOffAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOff/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobClockOffAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobClockOff/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/JobClockOff"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobClockOff({key})",
+          "body_refs": [
+            "#/components/schemas/JobClockOff"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobClockOff/{key}",
+          "body_refs": [
+            "#/components/schemas/JobClockOff"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "JobClockOff": {
+          "required": [
+            "jobOrder",
+            "resource"
+          ],
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "autoClockOff",
+            "autoClockOn",
+            "autoCompleteMaintenance",
+            "calledByTransactionTask",
+            "causeCode",
+            "checklist",
+            "checklistSelection",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "estimatedDuration",
+            "expectedStartDate",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "isSimpleMode",
+            "job",
+            "jobModel",
+            "jobModelDetailDocumentSet",
+            "jobModelDocumentSet",
+            "jobOrder",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "liveRelayInfo",
+            "maintenanceStatuses",
+            "materialList",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "remainingProcessTime",
+            "repairCode",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "resource",
+            "resourceFamily",
+            "resourceGroup",
+            "resourceStatusDetails",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "serviceDetails",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "stage",
+            "stageSequence",
+            "strSplitResult",
+            "symptomCode",
+            "taskContainer",
+            "taskTime",
+            "technicians",
+            "techniciansSelection",
+            "toStage",
+            "toStageSequence",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "updateThruputOnChildRes",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "checklistSelection",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "maintenanceStatuses",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "techniciansSelection",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        },
+        "JobClockOffAdvancedPerformEventModel": {
+          "required": [],
+          "fields": [
+            "afterEventData",
+            "beforeEventData",
+            "firstEvent",
+            "secondEvent"
+          ],
+          "read_only_fields": []
+        },
+        "JobClockOffShopfloorPerformEventModel": {
+          "required": [],
+          "fields": [
+            "event",
+            "inputData"
+          ],
+          "read_only_fields": []
+        }
+      }
+    },
+    "Shopfloor/JobComplete": {
+      "source_path": "/swagger/JobComplete/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "0f4064aa75bb0e5770ce1e882972d9806332f12300701f8761004abdff09fa9e",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/JobComplete",
+          "body_refs": [
+            "#/components/schemas/JobComplete"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobComplete/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCompleteShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobComplete({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCompleteAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobComplete/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCompleteAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobComplete/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/JobCompleteAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/JobComplete/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/JobComplete"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobComplete({key})",
+          "body_refs": [
+            "#/components/schemas/JobComplete"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/JobComplete/{key}",
+          "body_refs": [
+            "#/components/schemas/JobComplete"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "JobComplete": {
+          "required": [
+            "jobOrder",
+            "resource"
+          ],
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "autoClockOff",
+            "autoClockOn",
+            "autoCompleteMaintenance",
+            "calledByTransactionTask",
+            "causeCode",
+            "checklist",
+            "checklistSelection",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "estimatedDuration",
+            "expectedStartDate",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "isSimpleMode",
+            "job",
+            "jobModel",
+            "jobModelDetailDocumentSet",
+            "jobModelDocumentSet",
+            "jobOrder",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "liveRelayInfo",
+            "maintenanceStatuses",
+            "materialList",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "remainingProcessTime",
+            "repairCode",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "resource",
+            "resourceFamily",
+            "resourceGroup",
+            "resourceStatusDetails",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "serviceDetails",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "stage",
+            "stageSequence",
+            "strSplitResult",
+            "symptomCode",
+            "taskContainer",
+            "taskTime",
+            "technicians",
+            "techniciansSelection",
+            "toStage",
+            "toStageSequence",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "updateThruputOnChildRes",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "checklistSelection",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "jobStatus",
+            "jobStatusExpected",
+            "jobType",
+            "labelSummaries",
+            "maintenanceStatuses",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "requestOrders",
+            "requireCauseCode",
+            "requireRepairCode",
+            "requireSymptomCode",
+            "techniciansSelection",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        },
+        "JobCompleteAdvancedPerformEventModel": {
+          "required": [],
+          "fields": [
+            "afterEventData",
+            "beforeEventData",
+            "firstEvent",
+            "secondEvent"
+          ],
+          "read_only_fields": []
+        },
+        "JobCompleteShopfloorPerformEventModel": {
           "required": [],
           "fields": [
             "event",

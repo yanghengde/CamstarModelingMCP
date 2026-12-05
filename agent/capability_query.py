@@ -35,6 +35,8 @@ BUSINESS_CAPABILITIES = (
     ('设备与维修', (
         ('get_resource_operational_state', '查询设备状态'),
         ('prepare_resource_activation', '准备启停保养要求'),
+        ('prepare_resource_maintenance_completion', '准备登记已完成的简单保养'),
+        ('prepare_resource_repair', '准备维修开单、派工、接单、计时和完工'),
         ('get_resource_history', '查询设备事务历史'),
     )),
     ('发运、标签与附件', (

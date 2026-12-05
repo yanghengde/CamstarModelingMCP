@@ -189,6 +189,7 @@ TOOL_POLICIES = {
     "prepare_container_auxiliary_action": ToolPolicy("container"),
     "get_container_auxiliary_history": ToolPolicy("container"),
     "prepare_resource_maintenance_completion": ToolPolicy("resource"),
+    "prepare_resource_repair": ToolPolicy("resource"),
     "get_component_issue_plan": ToolPolicy("material"),
     "issue_components": ToolPolicy("material", "update", True, True),
     "recover_component_issue_attempt": ToolPolicy("material", "update", True, True),

@@ -12,7 +12,7 @@ GROUP_TERMS = {
                  r"|配方|派工规则|维修(?:代码|工单|模型|阶段|控制)|故障(?:原因码|现象码)|培训(?:要求|计划|记录|组)|过程计时器|recipes?|dispatchrules?|job(?:orders?|models?|stages?|controls?|(?:repair|cause|symptom)codes?)|training(?:requirements?|plans?|records?|reqgroups?)|processtimer|电子作业指导|作业指导(?:建模|模板|程序|维护)|任务清单|工单作业程序|electronicprocedures?|(?:mfgorder)?tasklists?|mfgorderprocedures?"
                  r"|换型配置|保养(?:类别|原因|要求)|载具(?:组|族|状态|主数据)|工装|量具|称重|发运目的地|打印队列|标签定义|排程路线|ERP路线|工序清单|生产过程|检查表模板|响应集|(?:流程模型|活动|分流)模板|员工(?:组|主数据|资料|角色|登录)|维护员工|角色(?:权限|定义|成员|建模)|签名(?:要求|含义|角色组)|\bemployees?\b|现场设置|销售订单|客户主数据|供应商|订单类型|所有者|开工原因|释放原因|releasereasons?"
                  r"|maintenance(?:classes|reasons)|(?:recurring)?datereqs|thruputreqs|setupaccesses|carrier(?:families|groups|statuscodes|statusreasons)|tool(?:plans|groups|families)|scales|scale(?:groups|families)|shipmentdestination|printqueues|printerlabeldefinitions|schedulingroutes|erproutes|billofprocesses|productionprocesses|checklisttemplates|responsesets|processmodeltemplates|activitytemplates|triagespecs|employeegroups|rolepermissions|esig(?:requirements|meanings|rolegroups)|shopfloorsettings|salesorders|vendors|ordertypes|startreasons"),
-    "resource": r"resource|设备|资源|机台|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
+    "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
     "spec": r"spec|\bsp[-_][a-z0-9]|allowreprocess|allowoverrides|allowreworkto|规格|工艺|工序|作业指导书|文档|文件下载|作业文件|document|sop",
     "operation": r"operation|工序|工作中心",
@@ -86,6 +86,7 @@ ROUTING_SECTIONS = [
     (('material',), "销售订单、客户、供应商、订单类型、所有者、发运目的地与组和打印配置使用现有目录工具。标签定义可用 revise_catalog_item 升版；维护模板路径或打印队列配置不调用现场发运、打印或补打事务。"),
     (('material',), "培训要求组和现场基础配置分别用 TrainingReqGroups、ShopFloorSettingses、StartReasons 和 ReleaseReasons。培训成员可明确引用固定版本或当前版本，现场默认路线按同一版本语义解析。释放原因列表继续用 list_production_reasons(kind=release)。实际开工、释放和培训记录仍使用原业务工具。"),
     (('material',), "维修工单资料、维修模型、阶段、控制、原因码和现象码用目录工具选择 JobOrders、JobModels、JobStages、JobControls、JobCauseCodes、JobSymptomCodes。JobModels 可读取阶段、检查表及转换，JobOrders 可读取设备与技术员。现场派工、确认、计时和完工需要独立 Job 事务。"),
+    (('resource',), "现场维修用 prepare_resource_repair，按明确动作分别准备开单、派工、接单、计时开始、计时停止或完工。每一步分别确认、提交及核实。维修完工不自动恢复设备可用性或完成保养。已完成的无附加要求保养用 prepare_resource_maintenance_completion。"),
     (('spec',), "Spec 使用反查用 get_spec_usage，区分固定版本与跟随 ROR。指定事务的静态配置用 get_spec_transaction_requirements，未知事务编号或动态要求保持未知。版本比较用 compare_modeling_versions(kind=Specs)。升版或切换 ROR 先 prepare_spec_revision，看到使用范围和精确请求后确认 execute_spec_revision，再 reconcile_spec_revision。创建新版本与切换 ROR 是独立计划；结果未知只核实，不重放，人工结案须有最终 MES 审计证据。"),
     ((), "用户询问能力、支持的功能或工具参数时，先调用 get_capabilities，据实际目录回答；按 group 查询领域，按 tool_name 查询参数。不得把 registered 说成现场已验收，不得推荐 disabled 工具。"),
     (('workflow', 'product', 'spec', 'operation'), "建模完整性检查用 check_modeling_integrity，版本比较用 compare_modeling_versions，线性路线模板复制先 preview_workflow_copy，再确认同一计划执行；不支持的复杂配置不能降级丢弃。"),

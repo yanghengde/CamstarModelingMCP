@@ -129,6 +129,29 @@ async def native_preview(service, body, collection_kind=None):
     return stable(data)
 
 
+async def guarded_preview(service, body, fields, expand=None):
+    selected = (*fields, 'ProcessESignatures', 'ESigRequirement', 'AdditionalESigReqs', 'Comments')
+    params = {'execute': 'false', '$select': ','.join(selected)}
+    if expand:
+        params['$expand'] = expand
+    raw = await request('POST', '/api/' + service, body=body, params=params,
+                        base_url=CAMSTAR_SHOPFLOOR_BASE_URL, response_formatter=raw_json)
+    try:
+        response = json.loads(raw)
+    except (ValueError, TypeError):
+        raise ValueError(service + ' 非执行预检失败，MES 未返回可核实的回显。') from None
+    if not isinstance(response, dict):
+        raise ValueError(service + ' 预检响应形状无效。')
+    data = response.get('data', response)
+    if (not isinstance(data, dict) or response.get('error') or response.get('ErrorCode')
+            or data.get('error') or data.get('ErrorCode') or _has_next_link(response)
+            or data.get('Comments') != body['comments']
+            or not sql_boolean(data.get('ProcessESignatures'), '原生签名校验')
+            or data.get('ESigRequirement') is not None or data.get('AdditionalESigReqs') not in (None, [])):
+        raise ValueError(service + ' 预检未确认事务标记或原生签名校验，或返回了签名要求。')
+    return data
+
+
 async def master(args):
     action=args['action']; n=name(args['resource_name']); text(n,'设备名称',100); changes=args['changes']
     if action not in ('create','update') or not isinstance(changes,dict) or set(changes)-(set(MASTER_FIELDS)|set(MASTER_REFS)):
@@ -306,15 +329,19 @@ def verify_collection_echo(body, data, extra):
 
 
 async def build(args):
+    if args['kind'] == 'repair_job':
+        from tools.repair_jobs import snapshot
+        return await snapshot(args)
     if args['kind'] == 'maintenance_completion':
         return await maintenance_completion_snapshot(args)
     return await (master(args) if args['kind']=='master' else transaction(args))
 
 
-async def assigned_completion(rid, req_id):
+async def assigned_completion(rid, req_id, *, include_job=False):
+    job_column = ',s.JobId ' if include_job else ' '
     rows = await query_rows(
         'SELECT TOP 2 a.MaintenanceReqId,a.ActivationDateGMT,s.ResourceId,s.MaintenanceStatusId,s.ChangeCount,'
-        's.MaintCompletionDateGMT,s.NextDateDueGMT,s.LastRevTxnId '
+        's.MaintCompletionDateGMT,s.NextDateDueGMT,s.LastRevTxnId' + job_column +
         'FROM AssignedMaintReq a JOIN MaintenanceStatus s ON s.AssignedMaintReqId=a.AssignedMaintReqId '
         f"WHERE a.ParentId='{identifier(rid)}' AND s.ResourceId='{rid}' AND a.MaintenanceReqId='{identifier(req_id)}'"
     )
@@ -344,23 +371,37 @@ async def maintenance_completion_snapshot(args):
         raise ValueError('检查表未完整核实为空，此入口只处理无检查项的维护完成。')
     if any(field not in definition or definition[field] for field in ('DataCollectionDef', 'ESigRequirement', 'DocumentSet')):
         raise ValueError('维护要求含采集、签名、文档或相关配置未核实。')
-    current = await assigned_completion(rid, req['instanceId'])
+    current = await assigned_completion(rid, req['instanceId'],
+                                        **({'include_job': True} if args.get('_native_preflight') else {}))
     marker = args['_marker']
     if not re.fullmatch(r'MCP-RES:[0-9a-f]{32}', marker):
         raise ValueError('事务标记无效。')
     comments = marker + (' ' + text(args['comments'], 'comments', 180) if args['comments'] else '')
     schema, schemas = await native_contract('CompleteMaintenance')
+    options = {'resetAll': False} if args.get('_native_preflight') else {}
     body = normalize_modeling_payload('CompleteMaintenance', {
         'resource': {'name': resource['Name'], 'instanceId': rid},
-        'maintenanceReq': req, 'forceMaintenance': False, 'comments': comments,
+        'maintenanceReq': req, 'forceMaintenance': False, 'comments': comments, **options,
     }, schema, schemas, strict=True)
     if set(schema.get('required', ())) - body.keys():
         raise ValueError('现场维护完成契约包含额外必填字段。')
-    return {'kind': args['kind'], 'name': resource['Name'], 'resource_id': rid,
+    snap = {'kind': args['kind'], 'name': resource['Name'], 'resource_id': rid,
             'resources': ['resource:' + rid], 'service': 'CompleteMaintenance',
             'method': 'POST', 'path': '/api/CompleteMaintenance', 'body': body,
             'before': current, 'expected': {'maintenance_status_id': current['MaintenanceStatusId']},
             'dependencies': dependencies, 'state_before': state}
+    if args.get('_native_preflight'):
+        if 'JobId' not in current or current['JobId']:
+            raise ValueError('保养状态关联维修任务或关联未确认，须使用对应任务流程。')
+        echo = await guarded_preview('CompleteMaintenance', body, ('Resource', 'MaintenanceReq', 'ForceMaintenance', 'ResetAll'))
+        if (ref_id(echo.get('Resource')) != rid or ref_id(echo.get('MaintenanceReq')) != req['instanceId']
+                or sql_boolean(echo.get('ForceMaintenance'), '强制保养标志')
+                or sql_boolean(echo.get('ResetAll'), '完成全部保养标志')):
+            raise ValueError('保养完成预检的设备、要求版本或强制选项不符。')
+        snap.update(before=current, execute_params={'execute': 'true'},
+                    native_preview={'resource_id': rid, 'maintenance_req_id': req['instanceId'],
+                                    'force_maintenance': False, 'native_signature_checks_enabled': True})
+    return snap
 
 
 @mcp.tool
@@ -370,7 +411,19 @@ async def prepare_resource_maintenance_completion(
     resource_instance_id: str | None = None, comments: str = '',
 ) -> str:
     """为已经实际完成的简单保养准备 CompleteMaintenance 计划。核对设备、激活的明确版本及空检查表。共用 execute_resource_change。"""
-    return await prepare(dict(kind='maintenance_completion', **locals()))
+    return await prepare(dict(kind='maintenance_completion', _native_preflight=True, **locals()))
+
+
+@mcp.tool
+async def prepare_resource_repair(
+    action: Literal['create', 'assign', 'acknowledge', 'clock_on', 'clock_off', 'complete'],
+    resource_name: str, resource_instance_id: str | None = None,
+    job_model_name: str | None = None, numbering_rule_name: str | None = None,
+    job_order_name: str | None = None, job_order_instance_id: str | None = None, technician_name: str | None = None,
+    symptom_code: str | None = None, cause_code: str | None = None, repair_code: str | None = None, comments: str = '',
+) -> str:
+    """准备独立设备的原生维修开单、派工、接单、开始计时、停止计时或完工。开单指定维修模型和编号规则，其他动作指定维修单，派工/接单/计时指定技术员。确认后共用 execute_resource_change。"""
+    return await prepare(dict(kind='repair_job', **locals()))
 
 async def prepare(args):
     try:
@@ -484,6 +537,9 @@ async def get_resource_collection_history(resource_name: str, resource_instance_
 
 
 async def verify(snap,outcome):
+    if snap['kind'] == 'repair_job':
+        from tools.repair_jobs import receipt
+        return await receipt(snap)
     resource=await read_resource(snap['name'],snap.get('resource_id'))
     if snap['kind']=='master':
         reply=outcome.get('response',{}); ack=200<=outcome.get('http_status',0)<300 and isinstance(reply,dict) and not reply.get('error') and not reply.get('ErrorCode') and isinstance(reply.get('value'),str) and snap['name'] in reply['value']
@@ -515,14 +571,26 @@ async def verify(snap,outcome):
     if service!='ResourceActivation' and h.get('ResourceId')!=rid: raise ValueError('原生主历史设备不符。')
     mid=h['HistoryMainlineId']; txn=h['TxnId']; hid=h['HistoryId']; evidence={'header':h}
     if service == 'CompleteMaintenance':
-        current = await assigned_completion(rid, body['maintenanceReq']['instanceId'])
+        current = await assigned_completion(rid, body['maintenanceReq']['instanceId'],
+                                            **({'include_job': True} if snap.get('native_preview') else {}))
         before = snap['before']
         if (current.get('MaintenanceStatusId') != before['MaintenanceStatusId']
                 or current.get('LastRevTxnId') != txn or not current.get('MaintCompletionDateGMT')
                 or current['MaintCompletionDateGMT'] == before.get('MaintCompletionDateGMT')):
             raise ValueError('维护完成时间和持久维护状态未与原事务绑定。')
+        if snap.get('native_preview'):
+            details = await query_rows(
+                'SELECT TOP 2 CompleteMaintenanceHistoryId,HistoryMainlineId,HistoryId,TxnId,ForceMaintenance,ResetAll '
+                f"FROM CompleteMaintenanceHistory WHERE HistoryMainlineId='{mid}'")
+            if (len(details) != 1 or details[0].get('HistoryMainlineId') != mid or details[0].get('HistoryId') != hid
+                    or details[0].get('TxnId') != txn or sql_boolean(details[0].get('ForceMaintenance'), '保养历史强制标志')
+                    or sql_boolean(details[0].get('ResetAll'), '保养历史批量完成标志')
+                    or current.get('JobId') or current.get('ActivationDateGMT') != before.get('ActivationDateGMT')):
+                raise ValueError('保养完成历史或维护关联与原计划不符。')
+            identifier(details[0].get('CompleteMaintenanceHistoryId'))
+            evidence['detail'] = details[0]
         return {'verified_success': True, 'verification_basis': 'native_history_and_maintenance_status',
-                'evidence': {'header': h, 'maintenance': current}}
+                'evidence': {**evidence, 'maintenance': current}}
     if service=='ResourceActivation':
         assigned=await maintenance_rows(rid,snap['maintenance_req_id'])
         if len(assigned)>1 or bool(assigned)!=snap['expected']['activated']: raise ValueError('维护要求启停状态未与请求匹配。')

@@ -100,7 +100,7 @@ async def get_resource_change_plan(plan_id: str, include_details: bool=False) ->
 
 @mcp.tool
 async def execute_resource_change(plan_id: str, plan_digest: str) -> str:
-    """确认后单次执行资源主数据/激活/设置转换/吞吐/采集/保养完成计划。重读设备及依赖，比对摘要后记录尝试再发送；不重试，不绕过MES状态模型/维护/签名校验。结果先unknown，再reconcile_resource_change核实。"""
+    """确认后单次执行资源主数据、激活、设置、吞吐、采集、保养完成或维修计划。重读设备及依赖，比对摘要后发送一次，结果由 reconcile_resource_change 核实。"""
     try:
         from tools.resource_operations import build
         from tools.collection_submission import PLAN_DB as collection_db
@@ -119,7 +119,8 @@ async def execute_resource_change(plan_id: str, plan_digest: str) -> str:
             result={'state':'unknown','submission_attempted':True,'attempt_id':attempt,'retry_allowed':False,'verified_success':False}
             try:
                 base=environments()['modeling' if snap['kind']=='master' else 'shopfloor']
-                response=await asyncio.wait_for(get_client().request(snap['method'],base+snap['path'],headers=get_headers(),json=snap['body'],follow_redirects=False),60)
+                params = {'params': snap['execute_params']} if 'execute_params' in snap else {}
+                response=await asyncio.wait_for(get_client().request(snap['method'],base+snap['path'],headers=get_headers(),json=snap['body'],follow_redirects=False,**params),60)
                 result.update(http_status=response.status_code,raw_response=response.text)
                 try: result['response']=response.json()
                 except ValueError: pass
