@@ -43,6 +43,12 @@ await get_spec(key=spec_instance_id)
 
 专用升版计划按建模 REST 契约使用集合 `PATCH` 创建新版本，复制所支持的字段和明细。源版本包含无复制契约的非空配置时，预览会标出具体字段。切换 ROR 对目标实例使用 `PUT`，仅提交 `isRevOfRcd=true`。两个计划分别确认和回读，切换前重新核对配置和使用影响。回执缺失或回读不一致时保留原尝试，后续使用只读核对或人工审计处理。
 
+## 原生 SpecMaint
+
+`get_spec_maintenance_contract` 读取部署的 Swagger。维护表单选择值使用 `request_spec_maintenance_selection_values`，原生维护和事件分别使用 `update_spec_maintenance`、`perform_spec_maintenance_event`、`perform_spec_maintenance_advanced_event`。事件名和参数由调用方根据现场的事件定义明确提供。带键的调用按实际 InstanceID、名称和版本核对目标，并可选路径键或 OData 键。
+
+三个维护和事件入口在 Agent 中须确认。工具采用当前认证连接，提交一次并返回 MES 回执及带键调用的 Spec 回读结果。变更包、电子签名及各原生事件的效果需按现场事件定义和 MES 审计核实。
+
 ## 验证边界
 
 本次现场证据：对 `SP-MOD-EOL-001` Rev A（`00071c8000000053`）发送 `PUT /api/Specs/00071c8000000053`，请求体仅 `{"allowReprocess":true}`，服务返回明确更新成功；随后 GET 回读仅 AllowReprocess 从 false 变为 true，其余返回字段保持一致。

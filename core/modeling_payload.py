@@ -116,11 +116,11 @@ def build_update_payload(entity, fields, body_json=None, *, allow_empty=False):
     return normalize_modeling_payload(entity, payload, schema, schemas)
 
 
-def normalize_modeling_payload(entity, payload, schema, schemas, *, strict=False):
+def normalize_modeling_payload(entity, payload, schema, schemas, *, strict=False, allow_object_to_change=False):
     ror_schema = next((value for key, value in schema.get('properties', {}).items() if key.casefold() == 'useror'), {})
     if any(key.casefold() == "useror" for key in payload) and ror_schema.get('type') != 'array':
         raise ValueError("根对象 UseRor/useROR 不属于普通更新范围（此前整对象写入曾报 __useROR 错误）；"
                          "请省略。引用内 useROR 与根字段不同；修改当前版本须明确 isRevOfRcd。")
-    if any(key.casefold() == "objecttochange" for key in payload):
+    if not allow_object_to_change and any(key.casefold() == "objecttochange" for key in payload):
         raise ValueError("根对象 ObjectToChange 不可回传；更新目标由 key 指定，不能在请求体改写。")
     return _normalize(payload, schema, schemas, entity, strict=strict)
