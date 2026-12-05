@@ -214,7 +214,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'preview_component_distribution': '一源2到8个目标的模式2只读预检，逐目标验证首次完整需求及合计余额。原生ComponentDistribute正式执行未接入。',
         'get_employee_training_records': '按明确员工和固定培训要求版本读取持久培训记录。TrainingRecordMaint 写入未接入。',
         'list_catalog_items': '目录覆盖作业指导、换型保养、载具工装与称重、排程、质量模板、销售订单、客户、供应商、发运目的地和打印配置。员工、权限、签名及现场设置列表返回名称和实例 ID。',
-        'get_catalog_item': '用 include_details 展开作业指导、任务、保养检查表、工装组、标签、路线步骤及质量模板。换型和保养定义可读取时间、数量、单位、关联配置及通知对象。管理目录可用 detail_fields 读取角色成员、权限、签名明细和现场默认配置。',
+        'get_catalog_item': '用 include_details 展开作业指导、保养检查表及质量模板，也可查看现场默认配置。培训要求组可用 detail_fields 读取 Entries、Groups 和继承后的 ResolvedEntries。',
         'get_catalog_contract': '查看目录实体的现场字段、引用和可展开明细。质量流程模板可用 schema_name=ProcessObjectChanges 查询可用的活动、阶段和规则结构。',
         'update_catalog_item': '按实际 ID 和名称维护目录。支持员工角色、员工组与签名角色组成员、权限及签名规则。按原集合核对增量目标，写入后返回 field_checks 和 collection_checks。',
         'create_catalog_item': '按现场 Swagger 创建主数据，覆盖人员、权限、签名定义及现场设置。使用 get_catalog_contract 查看各实体字段。',

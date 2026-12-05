@@ -766,3 +766,71 @@ def test_employee_role_change_rejects_other_employee_context():
     fields = {'name': 'Operator', 'roles': [{'employee': {'name': 'Other'}, 'role': {'name': 'Reviewer'}}]}
     with pytest.raises(ValueError, match='父对象'):
         asyncio.run(catalog._check_personnel_references('Employees', fields, {'InstanceID': ID}))
+
+
+def test_training_group_resolves_fixed_requirement_and_preserves_explicit_ror(monkeypatch):
+    lookup = AsyncMock(side_effect=[
+        {'Name': 'Safety', 'Revision': '02', 'InstanceID': ID},
+        {'Name': 'Quality', 'Revision': '03', 'InstanceID': '00000000000000aa', 'IsRevOfRcd': True},
+    ])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', lookup)
+    fixed = {'name': 'Safety', 'revision': '02'}
+    current = {'name': 'Quality', 'useROR': True}
+    fields = {'name': 'Group', 'entries-Expanded': [
+        {'listItemAction': 'add', 'value': fixed}, {'listItemAction': 'add', 'value': current},
+    ]}
+    asyncio.run(catalog._check_catalog_references('TrainingReqGroups', fields))
+    assert fixed == {'name': 'Safety', 'revision': '02', 'instanceId': ID, 'useROR': False}
+    assert current == {'name': 'Quality', 'useROR': True}
+    assert [call.args[:2] for call in lookup.await_args_list] == [
+        ('TrainingRequirements', {'Name': 'Safety', 'Revision': '02'}),
+        ('TrainingRequirements', {'Name': 'Quality', 'UseROR': True}),
+    ]
+
+
+def test_training_group_returns_inherited_entries_and_checks_subgroups(monkeypatch):
+    base = {'InstanceID': ID, 'Name': 'Group'}
+    read = AsyncMock(side_effect=[json.dumps(base), json.dumps({
+        **base, 'Entries': [], 'ResolvedEntries': [{'Name': 'Safety', 'Revision': '02'}],
+    })])
+    monkeypatch.setattr(process_context, 'request', read)
+    result = run(catalog.get_catalog_item('TrainingReqGroups', instance_id=ID,
+                                         detail_fields=['Entries', 'ResolvedEntries']))
+    assert result['complete'] and result['data']['ResolvedEntries'][0]['Revision'] == '02'
+    assert read.await_args.kwargs['params'] == {'$select': 'InstanceID,Name,Entries,ResolvedEntries'}
+    with pytest.raises(ValueError, match='循环层级'):
+        asyncio.run(catalog._check_catalog_references('TrainingReqGroups', {'groups': [{'name': 'Group'}]}, base))
+
+
+def test_shop_floor_workflow_and_start_reason_are_resolved_before_submission(monkeypatch):
+    text = {'type': 'string'}
+    ref = {'type': 'object', 'properties': {'name': text, 'revision': text}}
+    schema = {'type': 'object', 'properties': {'name': text, 'workflow': ref, 'startReason': ref}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/ShopFloorSettingses/{key}', op, {})))
+    current = {'InstanceID': ID, 'Name': 'Settings', 'Workflow': None, 'StartReason': None,
+               'IsFrozen': False, 'InstanceLocked': False}
+    monkeypatch.setattr(catalog, '_identity_record', AsyncMock(return_value=current))
+    lookup = AsyncMock(side_effect=[
+        {'Name': 'Normal', 'InstanceID': '00000000000000ac'},
+        {'Name': 'Route', 'Revision': '02', 'InstanceID': '00000000000000ab'},
+    ])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', lookup)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit_managed', submit)
+    run(catalog.update_catalog_item('ShopFloorSettingses', ID, 'Settings', {
+        'workflow': {'name': 'Route', 'revision': '02'}, 'startReason': {'name': 'Normal'},
+    }))
+    assert [call.args[0] for call in lookup.await_args_list] == ['StartReasons', 'Workflows']
+    body = submit.await_args.args[3]
+    assert body['workflow']['instanceId'] == '00000000000000ab' and body['workflow']['useROR'] is False
+    assert body['startReason']['instanceId'] == '00000000000000ac'
+
+
+def test_release_reason_count_uses_existing_modeling_entity(monkeypatch):
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('GET', '/api/ReleaseReasons/$count', {}, {})))
+    count = AsyncMock(return_value='13')
+    monkeypatch.setattr(catalog, 'request', count)
+    assert run(catalog.count_catalog_items('ReleaseReasons')) == 13
+    count.assert_awaited_once()
+    assert count.await_args.args == ('GET', '/api/ReleaseReasons/$count')

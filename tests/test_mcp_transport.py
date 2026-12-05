@@ -94,9 +94,13 @@ def test_streamable_http_auth_initialize_list_and_call(monkeypatch):
             supported = entities
             if name != "revise_catalog_item":
                 supported = entities | EQUIPMENT_ENTITIES | QUALITY_TEMPLATES | PERSONNEL_ENTITIES | ORDER_SHIPPING_ENTITIES | {
-                    "SetupAccesses", "MaintenanceClasses", "MaintenanceReasons",
+                    "SetupAccesses", "MaintenanceClasses", "MaintenanceReasons", "TrainingReqGroups",
+                    "ShopFloorSettingses", "StartReasons",
                 }
+                if name != "list_catalog_items":
+                    supported.add("ReleaseReasons")
             assert all(f"'{entity}'" in entity_schema for entity in supported)
+        assert "'ReleaseReasons'" in str(listed_tools["count_catalog_items"]["properties"]["entity"])
 
         called = client.post(
             "/mcp/",

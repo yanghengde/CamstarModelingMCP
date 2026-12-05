@@ -38,6 +38,7 @@ MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs',
 CatalogEntity = MaintenanceEntity | ExtendedEntity | IdentityCatalog
 DetailEntity = ExtendedEntity | IdentityCatalog
 BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs']
+CountableEntity = BrowsableEntity | Literal['ReleaseReasons']
 RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents',
                          'ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements',
                          'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists',
@@ -113,6 +114,13 @@ INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderPro
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
 WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
 ROUTING_ENTITIES = frozenset(get_args(RoutingCatalog))
+FOUNDATION_ENTITIES = frozenset({'TrainingReqGroups', 'ShopFloorSettingses', 'StartReasons', 'ReleaseReasons'})
+SHOP_FLOOR_REFERENCES = {
+    'defaultLogEntryTypeGroup': 'LogEntryTypeGroups', 'issueDifferenceReason': 'IssueDifferenceReasons',
+    'level': 'ContainerLevels', 'owner': 'Owners', 'productType': 'ProductTypes', 'startReason': 'StartReasons',
+    'workflow': 'Workflows',
+}
+TRAINING_GROUP_DETAILS = ('Entries', 'Groups', 'DefaultForObjectTypes', 'ResolvedEntries')
 ORDER_SHIPPING_ENTITIES = frozenset((*get_args(OrderCatalog), *get_args(ShippingCatalog)))
 ORDER_SHIPPING_STRUCTURAL_DETAILS = {
     'SalesOrders': ('Containers',), 'OrderTypes': ('IssueConditions',),
@@ -236,7 +244,8 @@ DELTA_COLLECTIONS = {
     'SchedulingRoutes': ('routeSteps',), 'ERPRoutes': ('routeSteps',),
     'ProcessModelTemplates': ('details', 'organizations', 'onCompleteRules', 'onStartRules'),
     'ActivityTemplates': ('details', 'organizations', 'onExecuteRules'),
-    'TriageSpecs': ('triageSpecDetails', 'businessRules'), 'TrainingReqGroups': ('entries', 'groups'),
+    'TriageSpecs': ('triageSpecDetails', 'businessRules'),
+    'TrainingReqGroups': ('entries', 'groups', 'defaultForObjectTypes'),
     'ResponseSets': ('responses',), 'Customers': ('customerContacts',),
     'Vendors': ('vendorItems',), 'OrderTypes': ('issueConditions',),
 }
@@ -245,6 +254,7 @@ DETAIL_COLLECTIONS = {
     for entity, fields in DELTA_COLLECTIONS.items() if entity not in IDENTITY_ENTITIES
 }
 DETAIL_COLLECTIONS['ProductionProcesses'].pop('eProcedureVariantDetails')
+DETAIL_COLLECTIONS['TrainingReqGroups']['resolvedEntries'] = 'ResolvedEntries'
 for entity in ('ProcessModelTemplates', 'ActivityTemplates'):
     for rule in QUALITY_RULE_FIELDS:
         if rule in DETAIL_COLLECTIONS[entity]:
@@ -365,7 +375,10 @@ async def _update_identity_item(entity, instance_id, expected_name, fields, expe
                    if any((item.get('listItemAction') or 'change') != 'add'
                           for item in body.get(key + '-Expanded') or ()))
     before = await _managed_target(entity, instance_id, expected_name, expected_revision, changes, edited)
-    if not collections and all(before[key] == value for key, value in changes.items()):
+    if entity == 'ShopFloorSettingses':
+        await _check_foundation_references(entity, body)
+        changes, _ = _managed_write_fields(entity, body)
+    if not collections and all(_catalog_detail_matches(before[key], value) for key, value in changes.items()):
         return raw_json({'entity': entity, 'instance_id': instance_id, 'submission_state': 'not_needed', 'readback': before})
     method, template, _, _ = contract
     path = template.format(key=instance_id)
@@ -578,6 +591,9 @@ def _body(entity, fields, contract, *, require_fields=False):
         for collection in DELTA_COLLECTIONS.get(entity, ()):
             _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
         _validate_order_shipping_fields(entity, payload)
+    elif entity == 'TrainingReqGroups' and not path.endswith('/RequestSelectionValues'):
+        for collection in DELTA_COLLECTIONS[entity]:
+            _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         for collection in collections:
@@ -869,6 +885,9 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in FOUNDATION_ENTITIES:
+        await _check_foundation_references(entity, payload, target)
+        return
     if entity in ORDER_SHIPPING_ENTITIES:
         await _check_order_shipping_references(entity, payload, target)
         return
@@ -901,6 +920,31 @@ async def _check_catalog_references(entity, payload, target=None):
     ctx = ReadContext(2 * len(supplied))
     for row, field, catalog in supplied:
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+
+
+async def _check_foundation_references(entity, payload, target=None):
+    if entity == 'ShopFloorSettingses':
+        supplied = [(field, catalog) for field, catalog in SHOP_FLOOR_REFERENCES.items()
+                    if payload.get(field) is not None]
+        ctx = ReadContext(2 * len(supplied))
+        for field, catalog in supplied:
+            payload[field] = await _resolve_catalog_reference(ctx, catalog, payload[field])
+    elif entity == 'TrainingReqGroups':
+        requirements = _catalog_detail_values(payload, 'entries')
+        subgroups = _catalog_detail_values(payload, 'groups')
+        if payload.get('newEntry') is not None:
+            requirements.append(payload['newEntry'])
+        if payload.get('newGroup') is not None:
+            subgroups.append(payload['newGroup'])
+        ctx = ReadContext(2 * (len(requirements) + len(subgroups)) + (160 if subgroups else 0))
+        if subgroups:
+            before = target or {}
+            await _check_catalog_hierarchy(ctx, entity, 'Groups', subgroups, payload.get('name') or before.get('Name'),
+                                           before.get('InstanceID'))
+        for ref in subgroups:
+            ref.update(await _resolve_catalog_reference(ctx, entity, ref))
+        for ref in requirements:
+            ref.update(await _resolve_catalog_reference(ctx, 'TrainingRequirements', ref))
 
 
 async def _check_order_shipping_references(entity, payload, target):
@@ -1289,6 +1333,8 @@ async def _expand_catalog_details(ctx, entity, base, fields):
     identity_fields = ('InstanceID', 'Name', 'Revision') if entity in REVISIONED else ('InstanceID', 'Name')
     structural = {*EQUIPMENT_STRUCTURAL_DETAILS.get(entity, ()), *QUALITY_STRUCTURAL_DETAILS.get(entity, ()),
                   *ORDER_SHIPPING_STRUCTURAL_DETAILS.get(entity, ())}
+    if entity == 'TrainingReqGroups':
+        structural.update(TRAINING_GROUP_DETAILS)
     singleton = {'Checklist'} if entity == 'ActivityTemplates' else set()
     params = {}
     nested = [f'{field}($expand=ChecklistEntries)' if field in singleton else field
@@ -1312,7 +1358,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
     verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or (
         entity in MAINTENANCE_ENTITIES or entity in EQUIPMENT_ENTITIES or entity in QUALITY_TEMPLATES
-        or entity in ORDER_SHIPPING_ENTITIES
+        or entity in ORDER_SHIPPING_ENTITIES or entity in FOUNDATION_ENTITIES
     )
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
@@ -1363,6 +1409,8 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                     fields.update(QUALITY_READBACK_FIELDS)
                 if entity in ORDER_SHIPPING_ENTITIES:
                     fields.update(ORDER_SHIPPING_READBACK_FIELDS)
+                if entity in FOUNDATION_ENTITIES:
+                    fields.update(description='Description', notes='Notes')
                 checks = {field: field in result['readback'] and _readback_matches(key, result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
                 if checks:
@@ -1429,9 +1477,12 @@ async def get_catalog_item(
                 raise ValueError('该管理资料按名称管理。')
             supported = (*IDENTITY_METADATA.values(), *IDENTITY_CONFIGURATION.get(entity, ()))
             collections = tuple(IDENTITY_COLLECTIONS.get(entity, {}).values())
-            requested = tuple(dict.fromkeys(detail_fields)) if detail_fields is not None else (
-                tuple(IDENTITY_METADATA.values()) if include_details else ()
-            )
+            if detail_fields is not None:
+                requested = tuple(dict.fromkeys(detail_fields))
+            elif include_details:
+                requested = supported if entity == 'ShopFloorSettingses' else tuple(IDENTITY_METADATA.values())
+            else:
+                requested = ()
             if not set(requested) <= {*supported, *collections}:
                 raise ValueError('可读取管理字段为 ' + ', '.join((*supported, *collections)))
             data = await _identity_record(entity, ref, (*IDENTITY_FIELDS, *(f for f in requested if f in supported)),
@@ -1494,7 +1545,7 @@ async def get_catalog_contract(
 
 
 @mcp.tool
-async def count_catalog_items(entity: BrowsableEntity) -> str:
+async def count_catalog_items(entity: CountableEntity) -> str:
     """读取 BOM 或新增目录实体的现场 OData 总数。"""
     try:
         method, path, _, _ = await _contract(entity, 'count')
