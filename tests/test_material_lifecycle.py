@@ -157,7 +157,7 @@ def test_tracked_removal_verifies_original_source_and_reports_native_destination
     assert preview_request.call_args.kwargs['params']['execute'] == 'false'
     preview['ServiceDetails'][0]['RemovalDetail']['IssueActualHistory']['InstanceId'] = B
     with pytest.raises(ValueError, match='原发料凭证'):
-        asyncio.run(correction.verify_tracked_remove_preview(snap['body']))
+        asyncio.run(correction.verify_correction_preview('ComponentRemove', snap['body']))
     head = {'HistoryMainlineId': mid, 'TxnId': txn, 'ContainerId': C, 'Comments': marker,
             'TxnTypeName': 'ComponentRemove', 'TxnServiceName': 'ComponentRemove', 'ReversalStatus': '1'}
     header = {'ComponentRemoveHistoryId': hid, 'HistoryMainlineId': mid}
@@ -171,6 +171,64 @@ def test_tracked_removal_verifies_original_source_and_reports_native_destination
     receipt = asyncio.run(correction.correction_receipt(payload))
     assert receipt['verified_success'] and receipt['original_issue_source']['FromLot'] == 'L17'
     assert receipt['native_return_destination']['DestinationStockPoint'] == 'Store-B'
+    assert not asyncio.run(correction.correction_receipt(payload))['verified_success']
+
+
+def test_tracked_replacement_of_issued_substitute_binds_both_native_materials(monkeypatch):
+    from scripts.component_issue_fault_harness import echo
+
+    req = requirement()
+    row = req['data']['IssueDetails']
+    row.update(IssueControl=3, AllowSubstitution=True, ProductSubstitutes=[ref('Previously issued', B, Revision='B')])
+    cid, source = C, {'FromContainerId': '', 'FromBatchId': '', 'FromLot': 'Prior lot', 'FromStockPoint': 'Prior stock'}
+    mid, txn, hid, rid, original_txn = map(key, '56789')
+    status = {'Container': ref('C', cid), 'MfgOrder': row['BOMLineItem']['Parent'],
+              'Spec': ref('Spec', S, Revision='A'), 'Step': ref('Step', S), 'Operation': ref('Op', F),
+              'Status': 1, 'InProcess': True, 'InRework': False}
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=(status, cid)))
+    monkeypatch.setattr(correction, 'get_component_requirement', AsyncMock(return_value=json.dumps(req)))
+    monkeypatch.setattr(correction, 'history_balance', AsyncMock(return_value={'net_issued': '7', 'actuals': [
+        {'actual_id': A, 'issued': '3', 'available': '3', 'source': source,
+         'txn': original_txn, 'actual_product_id': B}]}))
+    monkeypatch.setattr(correction.ReadContext, 'resolve', AsyncMock(
+        return_value={'Name': 'Part', 'InstanceID': P, 'Revision': '1', 'Status': 1, 'IsFrozen': False}))
+    monkeypatch.setattr(correction, 'reason', AsyncMock(
+        return_value={'Name': 'Reason', 'InstanceID': F, 'IsScrapRemoved': False}))
+    monkeypatch.setattr(correction, 'native_contract', AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(correction, 'normalize_modeling_payload', lambda service, body, *a, **k: body)
+
+    async def preview(method, path, *, body, params, **kwargs):
+        assert (method, path, params['execute']) == ('POST', '/api/ComponentReplace', 'false')
+        return json.dumps({'data': {**echo(body), 'ProcessESignatures': 'true'}})
+
+    monkeypatch.setattr(correction, 'request', preview)
+    snap = asyncio.run(correction.correction_snapshot('replace', 'C', 'Part', '1', A, 3, 'Reason', cid,
+        replacement_product_name='Part', replacement_product_revision='1', replace_reason='Reason',
+        replacement_lot='New lot', replacement_stock_point='New stock'))
+    detail = snap['body']['serviceDetails'][0]
+    assert detail['removalCandidate']['product']['instanceId'] == B
+    assert detail['product']['instanceId'] == P and detail['issueLot'] == 'New lot'
+
+    marker = 'Codex issue ' + 'b' * 32
+    head = {'HistoryMainlineId': mid, 'TxnId': txn, 'ContainerId': cid, 'Comments': marker,
+            'TxnTypeName': 'ComponentReplace', 'TxnServiceName': 'ComponentReplace', 'ReversalStatus': '1'}
+    header = {'ComponentReplaceHistoryId': hid, 'HistoryMainlineId': mid}
+    swap = {'ParentId': hid, 'RemovalDetailsId': rid, 'IssueDetailsId': L,
+            'ReplaceReasonId': F, 'IsScrapReplaced': 'false'}
+    removed = {'RemoveHistoryDetailId': rid, 'IssueActualsHistoryId': A, 'ProductId': B, 'UOMId': U,
+               'IssueControl': '3', 'QtyRemoved': '3', 'Qty2Removed': '0', 'TxnId': txn, 'RemovalReasonId': F}
+    origin = {**source, 'IssueActualsHistoryId': A, 'ProductId': B, 'ToContainerId': cid, 'TxnId': original_txn}
+    incoming = {'IssueActualsHistoryId': T, 'IssueHistoryDetailId': L, 'ToContainerId': cid, 'ProductId': P,
+                'ProductMaterialListItemId': L, 'UOMId': U, 'IssueControl': '3', 'Qty': '3', 'Qty2': '0',
+                'FromContainerId': '', 'FromLot': 'New lot', 'FromStockPoint': 'New stock', 'FromBatchId': '',
+                'CDOTypeId': '6940', 'TxnId': txn, 'DetailTxnId': txn}
+    sequence = [[head], [header], [swap], [removed], [origin]]
+    monkeypatch.setattr(production, 'query_rows', AsyncMock(side_effect=[
+        *sequence, [incoming], *sequence, [{**incoming, 'FromLot': 'Wrong lot'}]]))
+    payload = {'marker': marker, 'snapshot': snap}
+    receipt = asyncio.run(correction.correction_receipt(payload))
+    assert receipt['verified_success'], receipt
+    assert receipt['replacement_issue_source']['FromLot'] == 'New lot'
     assert not asyncio.run(correction.correction_receipt(payload))['verified_success']
 
 

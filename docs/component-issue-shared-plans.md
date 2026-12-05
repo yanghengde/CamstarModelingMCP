@@ -11,8 +11,10 @@
 - 模式1–5通过 `substitute_product_name`、`substitute_product_revision` 和 `substitution_reason` 指定明确允许的固定版本替代料。模式1–4保留容器、批号或库存点追溯，模式5可组合部分量或首次完整双单位。部分量仍须选择当前上下文的差异原因。需求行保留原 BOM 产品，实际行记录替代料，历史核对同时匹配这两个身份及原因。
 - 模式1–5 的退料后补投按原生发料和退料历史重算净额，提交前再次核对。使用过替代料时按原凭证的实际物料归集，要求固定版本身份、替代原因和退料历史一致。
 - `prepare_component_correction(action="remove")` 可按单笔原发料凭证准备模式1–5退料。模式1限整件，模式1–4以及模式5实际替代料退料须通过原生非执行回显。回执分别展示原发料来源及 MES 实际记录的退回去向。标准 `ComponentRemove` 计划不指定目标库位，也不把原来源推定为退回去向。指定退回批号或库存点的现场 Swagger 契约属于 HV 退料，仍须核实原发料服务及现场回执。
+- `prepare_component_correction(action="replace")` 可替换原凭证实际发出的原料或替代料，限模式1–5的单单位。传新产品固定版本和替换原因。模式1/2使用 `replacement_source_container_name`，可加 `replacement_source_container_instance_id`，模式3使用 `replacement_lot`，可加 `replacement_stock_point`，模式4使用 `replacement_stock_point`。模式5只按数量。来源替换须在原生预检和回执中同时匹配原料退回与新料发出。
+- `preview_component_distribution` 默认只读核对模式2一源多目标。设置 `prepare_plan=true` 后，在原生预检完整回显时生成单次 `ComponentDistribute` 计划。限同一来源、同一产品版本、同单位的2–8个目标，每个目标须满足首次完整需求。使用 `issue_components` 提交一次，再通过 `reconcile_component_issue` 核对原生根历史和每个目标的实际量、需求行及来源。任一目标证据缺失时，源与全部目标保持占用。
 
-新增范围依据现场 Swagger、EDM 和 SQL 列契约，提交及历史匹配由离线测试验证。现场业务写入待验收。下文保留 2026-10-25 阶段记录。
+新增范围依据现场 Swagger、EDM 和 SQL 列契约，提交及历史匹配由离线测试验证。尚无隔离场景的分配及追踪替换写入回执，现场写入待验收。下文保留 2026-10-25 阶段记录。
 
 日期：2026-10-25（Asia/Shanghai）。模式2已接入正式计划库、确认展示、单次执行、自动历史核实、人工最终核实及进程中断恢复。模式2仍只支持单来源、首次完整需求、固定产品版本/同单位、根叶子来源，无退料/第二数量/替代料/部分量或补投。模式5既有完整量/部分量/补投保持原范围。
 

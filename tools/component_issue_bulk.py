@@ -322,47 +322,55 @@ class DistributionTarget(BaseModel):
     container_instance_id: str | None = None
 
 
+async def distribution_observation(source_container_name, product_name, product_revision, destinations,
+                                   source_container_instance_id):
+    if not 2 <= len(destinations) <= 8:
+        raise ValueError('一次须明确选择2到8个目标容器。')
+    results = []
+    for destination in destinations:
+        if not isinstance(destination, DistributionTarget):
+            destination = DistributionTarget.model_validate(destination)
+        raw = await preview_bulk_component_issue(destination.container_name, source_container_name,
+            product_name, product_revision, destination.qty, destination.container_instance_id,
+            source_container_instance_id)
+        result = json.loads(raw)
+        if (not result.get('source_checks_passed') or result.get('error') or result.get('requires_difference_reason')
+                or result.get('return_evidence') is not None):
+            raise ValueError(result.get('error') or '各目标须匹配首次完整需求。')
+        results.append(result)
+    first = results[0]
+    baseline = first['source_balance']
+    unit = first['quantity_context']['unit']
+    if any(item['source_balance'] != baseline or item['quantity_context']['unit'] != unit for item in results):
+        raise ValueError('逐目标核对时来源余额、身份或单位发生变化。')
+    targets = [item['request_preview']['container'] for item in results]
+    if len({identifier(target['instanceId']).casefold() for target in targets}) != len(targets):
+        raise ValueError('每个分配目标须是不同容器。')
+    quantities = [quantity(item['request_preview']['serviceDetails'][0]['actualQtyIssued']) for item in results]
+    total = sum(quantities)
+    available = number(baseline['Qty'])
+    if total > available:
+        raise ValueError('各目标本次数量合计超过观察到的来源余额。')
+    return ({'complete': True, 'source_container_id': identifier(baseline['ContainerId']),
+             'unit': unit, 'observed_available': str(available), 'requested_total': str(total),
+             'projected_source_quantity': str(available - total),
+             'destinations': [{**target, 'qty': str(amount)} for target, amount in zip(targets, quantities)]},
+            results)
+
+
 @mcp.tool
 async def preview_component_distribution(source_container_name: str, product_name: str, product_revision: str,
         destinations: Annotated[list[DistributionTarget], Field(min_length=2, max_length=8)],
-        source_container_instance_id: str | None = None) -> str:
-    """只读核对模式2的一源多目标分配。逐目标验证首次完整需求、同产品版本和单位，再校验来源总量。不生成分配提交计划。"""
+        source_container_instance_id: str | None = None, prepare_plan: bool = False) -> str:
+    """核对模式2一源多目标的首次完整需求和合计余额。prepare_plan=true 时经原生非执行回显生成确认计划，使用 issue_components 单次提交，reconcile_component_issue 逐目标核实。"""
     out = {'complete': False, 'submitted': False, 'executable': False, 'service': 'ComponentDistribute'}
-
-    async def inspect():
-        results = []
-        for destination in destinations:
-            if not isinstance(destination, DistributionTarget):
-                destination = DistributionTarget.model_validate(destination)
-            raw = await preview_bulk_component_issue(destination.container_name, source_container_name,
-                product_name, product_revision, destination.qty, destination.container_instance_id,
-                source_container_instance_id)
-            result = json.loads(raw)
-            if (not result.get('source_checks_passed') or result.get('error') or result.get('requires_difference_reason')
-                    or result.get('return_evidence') is not None):
-                raise ValueError(result.get('error') or '各目标须匹配首次完整需求。')
-            results.append(result)
-        first = results[0]
-        baseline = first['source_balance']
-        if any(item['source_balance'] != baseline for item in results):
-            raise ValueError('逐目标核对时来源余额或身份发生变化。')
-        targets = [item['request_preview']['container'] for item in results]
-        if len({identifier(target['instanceId']).casefold() for target in targets}) != len(targets):
-            raise ValueError('每个分配目标须是不同容器。')
-        quantities = [quantity(item['request_preview']['serviceDetails'][0]['actualQtyIssued']) for item in results]
-        total = sum(quantities)
-        available = number(baseline['Qty'])
-        if total > available:
-            raise ValueError('各目标本次数量合计超过观察到的来源余额。')
-        return {'complete': True, 'source_container_id': identifier(baseline['ContainerId']),
-                'unit': first['quantity_context']['unit'], 'observed_available': str(available),
-                'requested_total': str(total), 'projected_source_quantity': str(available - total),
-                'destinations': [{**target, 'qty': str(amount)} for target, amount in zip(targets, quantities)]}
-
     try:
-        if not 2 <= len(destinations) <= 8:
-            raise ValueError('一次须明确选择2到8个目标容器。')
-        out.update(await asyncio.wait_for(inspect(), 90))
+        args = source_container_name, product_name, product_revision, destinations, source_container_instance_id
+        if prepare_plan:
+            from tools.component_distribution import prepare_distribution
+            return encode(await asyncio.wait_for(prepare_distribution(*args), 90))
+        overview, _ = await asyncio.wait_for(distribution_observation(*args), 90)
+        out.update(overview)
     except (ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError) as exc:
         out['error'] = str(exc) or '分配预检超时。'
     return encode(out)

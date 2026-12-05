@@ -29,6 +29,7 @@ CONTEXT_FIELDS = ('Container','Product','MfgOrder','Spec','Operation','Step','UO
                  'UOM2','Qty','Qty2','Status','InProcess','InRework','LastActivityDate','LastMoveDate','ContainerLevel')
 TRANSIENT_FIELDS = ('InstanceID', 'Parent', 'HistoryDetail', 'SmartBarcode', 'DisplayName')
 CORRECTION_SERVICES = {'ComponentRemove', 'ComponentReplace'}
+DISTRIBUTION_SERVICE = 'ComponentDistribute'
 
 
 def digest(value):
@@ -57,6 +58,10 @@ def participants(snapshot):
     body = snapshot['body']
     references = [body['container']]
     for line in body.get('serviceDetails', []):
+        if snapshot.get('service') == DISTRIBUTION_SERVICE:
+            references.append(line['toContainer'])
+        if line.get('issueContainer'):
+            references.append(line['issueContainer'])
         references.extend(a['fromContainer'] for a in line.get('actuals', []) if 'fromContainer' in a)
     references.extend(a['fromContainer'] for a in body.get('issueActualDetails', []) if 'fromContainer' in a)
     origin = snapshot.get('original_source') or {}
@@ -103,6 +108,8 @@ def bulk_reconstructed(snapshot):
 
 
 def plan_quantities(snapshot):
+    if snapshot.get('service') == DISTRIBUTION_SERVICE:
+        return snapshot['overview']
     if snapshot.get('service') in CORRECTION_SERVICES:
         result = {'scope': snapshot['arguments']['action'], 'quantity_this_request': snapshot['arguments']['qty'],
                   **snapshot['balance']}
@@ -330,13 +337,20 @@ def checked(row, expected_digest, plan_id):
     if (payload.get('plan_id') != plan_id or not isinstance(plan_id, str) or not re.fullmatch('[0-9a-f]{32}', plan_id)
             or payload.get('marker') != 'Codex issue '+plan_id or snap.get('marker') != payload['marker']):
         raise ValueError('计划唯一审计标记不匹配。')
+    if snap.get('service') == DISTRIBUTION_SERVICE:
+        lines = snap['body']['serviceDetails']
+        if (not 2 <= len(lines) <= 8 or len(participants(snap)) != len(lines) + 1 or issue_mode(snap) != 2
+                or snap['body']['container']['instanceId'] != args.get('source_container_instance_id')
+                or len(args['destinations']) != len(lines)):
+            raise ValueError('分配计划的来源、目标或模式不一致。')
+        return payload
     target = reference(snap['context']['Container'])
     if snap.get('service') in CORRECTION_SERVICES:
         expected_action = 'remove' if snap['service'] == 'ComponentRemove' else 'replace'
         if (args.get('action') != expected_action or args.get('container_instance_id') != target['instanceId']
                 or args.get('container_name') != target['name'] or snap['body'].get('container') != target
                 or len(snap['body'].get('serviceDetails', [])) != 1
-                or (issue_mode(snap) != 5 and (expected_action != 'remove' or not snap.get('original_source')))):
+                or (issue_mode(snap) != 5 and not snap.get('original_source'))):
             raise ValueError('物料退换计划身份或服务不匹配。')
         return payload
     if snap.get('service') is not None:
@@ -389,6 +403,10 @@ def confirmation_summary(plan_id, plan_digest):
     payload = checked(row, plan_digest, plan_id)
     if row[2] != 'ready' or time.time()-row[3] > 3600:
         raise ValueError('计划已使用或过期。')
+    if payload['snapshot'].get('service') == DISTRIBUTION_SERVICE:
+        snap = payload['snapshot']
+        return '确认一次原生物料分配。请核对所有目标、数量和来源。\n' + raw_json({
+            'quantity_context': plan_quantities(snap), 'request': {**snap['body'], 'comments': payload['marker']}})
     if payload['snapshot'].get('service') in CORRECTION_SERVICES:
         snap = payload['snapshot']
         return '确认原生物料退换。\n' + raw_json({'service': snap['service'], 'balance': plan_quantities(snap),
@@ -508,6 +526,9 @@ async def issue_locked(plan_id, plan_digest):
     if service in CORRECTION_SERVICES:
         from tools.component_corrections import correction_snapshot
         builder = correction_snapshot
+    elif service == DISTRIBUTION_SERVICE:
+        from tools.component_distribution import distribution_snapshot
+        builder = distribution_snapshot
     elif issue_mode(snap) == 1:
         builder = partial(bulk_preview, issue_control=1)
     elif issue_mode(snap) in EXTERNAL_SOURCE_TYPES:
@@ -539,17 +560,18 @@ async def issue_locked(plan_id, plan_digest):
         body = {**snap['body'], 'comments': payload['marker']}
         outcome['response'] = await request('POST', '/api/' + service, base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
             body=body, params={'execute': 'true', '$select': 'Container,CompletionMsg'}, response_formatter=raw_json)
-        args = snap['arguments']
-        selector = args['product_name'] if snap.get('substitution') else args.get('source_container_name', args['product_name'])
-        outcome['requirement_after'] = json.loads(await asyncio.wait_for(get_component_requirement(
-            args['container_name'], selector, args['container_instance_id']), 45))
-        if 'source_container_name' in args:
-            outcome['source_after'] = json.loads(await asyncio.wait_for(get_container_details(
-                args['source_container_name'], args['source_container_instance_id']), 45))
-        outcome['actual_history'] = json.loads(await asyncio.wait_for(get_component_issue_history(
-            args['container_name'], args['container_instance_id']), 45))
-        outcome['mainline_history'] = json.loads(await asyncio.wait_for(get_container_history(
-            args['container_name'], args['container_instance_id'], history_source='mainline'), 45))
+        if service != DISTRIBUTION_SERVICE:
+            args = snap['arguments']
+            selector = args['product_name'] if snap.get('substitution') else args.get('source_container_name', args['product_name'])
+            outcome['requirement_after'] = json.loads(await asyncio.wait_for(get_component_requirement(
+                args['container_name'], selector, args['container_instance_id']), 45))
+            if 'source_container_name' in args:
+                outcome['source_after'] = json.loads(await asyncio.wait_for(get_container_details(
+                    args['source_container_name'], args['source_container_instance_id']), 45))
+            outcome['actual_history'] = json.loads(await asyncio.wait_for(get_component_issue_history(
+                args['container_name'], args['container_instance_id']), 45))
+            outcome['mainline_history'] = json.loads(await asyncio.wait_for(get_container_history(
+                args['container_name'], args['container_instance_id'], history_source='mainline'), 45))
     except asyncio.CancelledError:
         outcome['interrupted'] = True
         raise
@@ -565,7 +587,7 @@ async def issue_locked(plan_id, plan_digest):
 
 @mcp.tool
 async def issue_components(plan_id: str, plan_digest: str) -> str:
-    """单次执行已保存的投料或模式5退换料计划。提交前重读目标、来源及适用余额；使用 reconcile_component_issue 核实原生历史。"""
+    """单次执行已保存的投料、分配或物料退换计划。提交前重读目标、来源及适用余额；使用 reconcile_component_issue 核实原生历史。"""
     try:
         with attempt_lock(PLAN_DB, plan_id):
             from tools import production_reporting as p
@@ -636,7 +658,7 @@ async def resolve_component_issue_outcome(plan_id: str, plan_digest: str,
 
 @mcp.tool
 async def reconcile_component_issue(plan_id: str, plan_digest: str) -> str:
-    """按唯一标记核实投料、退料或替换的原生父子历史。全部匹配才保存已核实状态并解除占用。"""
+    """按唯一标记核实投料、分配、退料或替换的原生历史。全部目标匹配后保存已核实状态并解除占用。"""
     try:
         with attempt_lock(PLAN_DB, plan_id):
             with db_connect() as db:
@@ -648,6 +670,9 @@ async def reconcile_component_issue(plan_id: str, plan_digest: str) -> str:
             if payload['snapshot'].get('service') in CORRECTION_SERVICES:
                 from tools.component_corrections import correction_receipt
                 evidence = await asyncio.wait_for(correction_receipt(payload), 60)
+            elif payload['snapshot'].get('service') == DISTRIBUTION_SERVICE:
+                from tools.component_distribution import distribution_receipt
+                evidence = await asyncio.wait_for(distribution_receipt(payload), 60)
             elif issue_mode(payload['snapshot']) in (1, 2, 3, 4):
                 from tools.component_issue_bulk_receipts import planned_receipt
                 evidence = await asyncio.wait_for(planned_receipt(payload), 60)

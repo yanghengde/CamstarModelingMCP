@@ -171,9 +171,10 @@
         "material"
       ],
       "status": "partial",
+      "field_validation_pending": true,
       "priority": "P1",
-      "current": "可按原凭证准备模式1–5单笔退料及模式5替换。来源退料和模式5实际替代料退料须通过原生预检，回执区分原来源与 MES 记录的退回去向。ComponentDistribute 已接入一源多目标只读预检。",
-      "missing": "扩展退料写入待现场验收。指定退回库位、带来源的替换及已投替代料的替换仍未接入。ComponentDistribute 正式执行及逐目标历史归因仍未接入。",
+      "current": "按原凭证准备模式1–5单单位退料与替换，关联原料及新来源。模式2一源2–8目标可经原生预检、单次提交和逐目标历史核实。",
+      "missing": "扩展写入待隔离样本验收。指定退回库位、双数量退换和涉及已投料或部分需求的多目标分配仍未开放。",
       "contracts": [
         "Shopfloor/ComponentRemove",
         "Shopfloor/ComponentReplace",
@@ -182,10 +183,12 @@
       "code": [
         "core/tool_catalog.py",
         "tools/component_corrections.py",
+        "tools/component_distribution.py",
+        "tools/component_issue_plans.py",
         "tools/component_issue_bulk.py",
         "tools/component_return_balance.py"
       ],
-      "next_step": "核对原投料追溯、退料目的地、替换原因及数量余额。"
+      "next_step": "使用隔离样本验收追踪替换及分配的原生提交和逐目标回执。"
     },
     {
       "id": "G06",
