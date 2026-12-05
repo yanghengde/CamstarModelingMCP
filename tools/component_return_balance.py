@@ -41,7 +41,7 @@ async def history_balance(requirement):
         'a.FromContainerId,a.FromLot,a.FromStockPoint,a.FromBatchId,d.IssueControl,d.UOMId,'
         'd.ProductMaterialListItemId,h.ReversalStatus '
         'FROM IssueActualsHistory a JOIN IssueHistoryDetail d ON d.IssueHistoryDetailId=a.IssueHistoryDetailId '
-        'JOIN HistoryMainline h ON h.TxnId=a.TxnId AND h.ContainerId=a.ToContainerId '
+        'LEFT JOIN HistoryMainline h ON h.TxnId=a.TxnId AND h.ContainerId=a.ToContainerId '
         f"WHERE a.ToContainerId='{container}' AND d.ProductMaterialListItemId='{material}' "
         'ORDER BY a.IssueActualsHistoryId'
     )
@@ -65,7 +65,7 @@ async def history_balance(requirement):
         removals = await p.query_rows(
             'SELECT TOP 201 d.RemoveHistoryDetailId,d.IssueActualsHistoryId,d.ProductId,d.IssueControl,'
             'd.QtyRemoved,d.Qty2Removed,d.UOMId,d.TxnId,h.ContainerId,h.ReversalStatus '
-            'FROM RemoveHistoryDetail d JOIN HistoryMainline h ON h.TxnId=d.TxnId '
+            'FROM RemoveHistoryDetail d LEFT JOIN HistoryMainline h ON h.TxnId=d.TxnId '
             f"AND h.ContainerId='{container}' WHERE d.IssueActualsHistoryId IN ({in_clause}) "
             'ORDER BY d.RemoveHistoryDetailId'
         )
@@ -87,7 +87,7 @@ async def history_balance(requirement):
         raise ValueError('原发料记录的退料累计超过该笔发料。')
     amounts = [{**a, 'returned': str(a['returned']), 'available': str(Decimal(a['issued']) - a['returned'])}
                for _, a in sorted(by_id.items())]
-    evidence = {'gross_issued': str(gross), 'returned': str(returned), 'net_issued': str(gross-returned),
+    evidence = {'complete': True, 'gross_issued': str(gross), 'returned': str(returned), 'net_issued': str(gross-returned),
                 'removal_ids': sorted(removal_ids), 'actuals': amounts}
     effective_issued(row, evidence)
     return evidence

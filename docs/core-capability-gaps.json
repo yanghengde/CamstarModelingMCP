@@ -59,16 +59,17 @@
       "groups": [
         "container"
       ],
-      "status": "not_integrated",
+      "status": "partial",
       "priority": "P1",
-      "current": "支持正常进出站、返工、基础容器追溯。",
-      "missing": "无Close/MoveNonStd专用工具；独立容器关闭/任意目标移站未开放（数量损失计划中的显式归零关闭选项另见G09）。",
+      "current": "容器流转计划已接入原生Close和指定固定目标的MoveNonStd，复用单次提交及原生历史核实。",
+      "missing": "新增写入待现场验收；层级、载具和活动流程场景未开放。",
       "contracts": [
         "Shopfloor/Close",
         "Shopfloor/MoveNonStd"
       ],
       "code": [
-        "tools/container_moves.py",
+        "tools/container_lifecycle.py",
+        "tools/production_station.py",
         "core/tool_catalog.py"
       ],
       "next_step": "核实目标步骤、当前状态、关闭前置及回读历史。"
@@ -81,7 +82,7 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "模式2批量来源和模式5数量投料已接入计划及核对。",
+      "current": "模式2批量来源和模式5数量投料已接入；模式5退料后补投按原生历史和需求核对净额。",
       "missing": "模式1序列容器、3批号、4库存点仅意图预览；替代料、第二数量未形成执行闭环。",
       "contracts": [
         "Shopfloor/ComponentIssue",
@@ -100,10 +101,10 @@
       "groups": [
         "material"
       ],
-      "status": "not_integrated",
+      "status": "partial",
       "priority": "P1",
-      "current": "已有需求查询和投料历史。",
-      "missing": "ComponentRemove/Replace/Distribute无专用执行工具，不能用负数投料模拟退料。",
+      "current": "已接入模式5原生退料和替换，按原发料凭证准备，复用投料执行与历史核实。",
+      "missing": "新增写入待现场验收；带来源的退换料及ComponentDistribute未接入。",
       "contracts": [
         "Shopfloor/ComponentRemove",
         "Shopfloor/ComponentReplace",
@@ -111,7 +112,8 @@
       ],
       "code": [
         "core/tool_catalog.py",
-        "tools/component_issue.py"
+        "tools/component_corrections.py",
+        "tools/component_return_balance.py"
       ],
       "next_step": "核对原投料追溯、退料目的地、替换原因及数量余额。"
     },

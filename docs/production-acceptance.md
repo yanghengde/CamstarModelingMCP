@@ -46,3 +46,8 @@ END2的ProductionCompleteDateGMT为2026-11-08T09:40:26.000，由原生过站触�
 主回归575项通过，随后包含新增自然语言路由检查的93项追加检查通过；两轮HTTPX真实网络尝试均为0。覆盖数量/单位、原生历史因果键、并发/重复提交、未知请求恢复、工时重复统计、移动失败限制、采集、质量扣量、工单任务、审批摘要、能力目录与Streamable HTTP。
 
 本地服务已刷新。实际Streamable HTTP检查：307个工具，新入口均可见；未授权返回401；原有WorkBuddy配置的endpoint、streamableHttp类型及Bearer匹配。通过实际MCP入口读回原生完工比例100%、自动历时3.54秒和人工分钟已落账。连通检查未发送生产写入。
+## 独立关闭与非标准移站
+
+`prepare_production_station_transition(action="close")` 使用原生 Close。 `action="nonstandard_move"` 使用原生 MoveNonStd，须明确目标 Workflow 名称、固定版本及真实 Spec 步骤。两者共享既有执行及 `verify_production_transaction` 核实入口，执行一次后按交易标记和持久状态核对。非标准移站另核对 MoveHistory 的实际来源步骤、目标、数量和关闭标志。
+
+本入口覆盖活动、持久进站标志为否且无父子、载具、冻结及返工状态的独立容器。容器视图用于确认身份和当前步骤，进站状态以持久 CurrentStatus.InProcess 为准。目标完成节点使用已有生产完成动作。现场写入与原生拒绝案例仍待验收。

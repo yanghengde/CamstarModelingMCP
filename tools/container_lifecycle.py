@@ -86,7 +86,7 @@ async def snapshot(args):
     ensure_no_unresolved_material(cid)
     row = await persistent_state(cid)
     if (status.get('Status') != 1 or production.sql_number(row.get('Status'), '容器状态', integer=True) != 1
-            or status.get('InProcess') is not False or production.sql_boolean(row.get('InProcess'), '加工状态')
+            or production.sql_boolean(row.get('InProcess'), '持久进站状态')
             or production.sql_boolean(row.get('InRework'), '返工状态') or row.get('ActivityWorkflowStatusId')
             or row.get('ParentContainerId') or row.get('CarrierId') or row.get('isTrackedCarrierId')
             or row.get('IssuedToContainerId') or production.sql_boolean(row.get('isCarrier'), '载具标志')
@@ -109,6 +109,8 @@ async def snapshot(args):
             raise ValueError('独立关闭不接收移站目标。')
         if args.get('change_status_reason'):
             reason = await ctx.resolve('ChangeStatusReasons', {'Name': args['change_status_reason']}, revisioned=False)
+            if reason.get('IsFrozen') is not False:
+                raise ValueError('关闭原因已冻结或冻结状态未知。')
             body['changeStatusReason'] = {'name': reason['Name'], 'instanceId': production.identifier(reason['InstanceID'])}
     else:
         if not all(isinstance(v, str) and v.strip() and '\x00' not in v for v in selected) or args.get('change_status_reason'):
@@ -121,10 +123,12 @@ async def snapshot(args):
         target = await destination(ctx, *(v.strip() for v in selected), step_id)
         body.update(moveAllQty=True, close=False, toWorkflow=target['workflow'],
                     toSpecStep={'name': target['step']['WorkflowStepName'],
-                                'instanceId': target['step']['WorkflowStepId'], 'parent': target['workflow']})
+                                'instanceId': target['step']['WorkflowStepId'],
+                                'parent': {'instanceId': target['workflow']['instanceId']}})
     return {'service': args['service'], 'action': action, 'environment': production.CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/'),
             'query_environment': production.CAMSTAR_QUERY_BASE_URL.rstrip('/'), 'container_id': cid, 'body': body,
-            'receipt_marker': args['_receipt_marker'], 'status': {k: status.get(k) for k in ('Step', 'Workflow')},
+            'receipt_marker': args['_receipt_marker'],
+            'status': {k: status.get(k) for k in ('Step', 'Workflow', 'InProcess')},
             'counters': row, 'workflow_step': source, 'destination': target, 'history_baseline': []}
 
 

@@ -128,7 +128,9 @@ def ensure_no_unresolved_throughput(cid, services=None):
             snap = json.loads(payload)['snapshot']
             if (snap['environment'] == CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/') and snap['container_id'] == cid
                     and (services is None or snap.get('service') in services)):
-                raise ValueError('此容器有未核实的生产或流转请求，先核对原事务。')
+                if snap.get('service') in ('Close', 'MoveNonStd'):
+                    raise ValueError('此容器有未核实的关闭或非标准移站请求，先核对原事务。')
+                raise ValueError('此容器有未核实吞吐请求；不能通过普通移站绕过占用。')
 
 
 @contextmanager

@@ -98,3 +98,8 @@ receipt_checks保存重复核对的证据；审计插入失败整笔回滚。本
 新增真实子进程强制终止/响应后崩溃、跨进程防重、HTTP响应丢失、晚到/空/重复/403历史、SQLite最终保存失败，以及新进程stdio SDK和认证HTTP客户端的完整计划→执行→核实→回读/拒绝重放测试。OS锁、SQLite及MCP协议真实运行，MES上下文/历史基于D归档样本，预览/完成响应由测试传输生成；仍不能替代真实MES故障或聊天确认界面验收。
 
 修复MCP数量参数自动转换的问题，布尔/数字字符串/零/负数在预览前拒绝。另修复归档回放测试对本机.env地址的依赖，明确绑定样本环境，并增测不同部署拒绝执行及核实；未放宽生产环境摘要绑定，未修改.env。新增17项测试，最终全量948项及2项子测试通过，父pytest HTTPX网络尝试0，子进程自行阻断默认HTTPX网络传输。没有MES写入或服务重启，新参数校验须在服务重启后加载。首轮环境差异失败原样保留，详见[本轮报告](t05-fixtures/fault-acceptance-2026-10-25.md)。
+## 退料、替换与退料后补投
+
+`get_component_requirement(include_return_balance=true)` 按原需求行核对发料、退料及净额。可从 `get_component_issue_history` 获取真实 IssueActualsHistoryId。模式 5 的退料和替换使用 `prepare_component_correction`，确认后共用 `issue_components` 提交，并通过 `reconcile_component_issue` 匹配原生主线及明细。替换须给出明确的原原因及替换原因。替代版本须属于现场配置的替代料，并明确替代原因。
+
+退料后的模式 5 补投沿用 `prepare_component_issue`。执行前重新核对原生净额和需求余额，本次请求只提交增量。退换、投料和关闭/非标准移站共享相关容器的提交互斥。当前支持单数量、无来源容器/批号/库位的首次接入范围，现场写入仍待验收。
