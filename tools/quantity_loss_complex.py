@@ -30,6 +30,10 @@ async def carrier_view(cid):
         row=await base.record(member['ContainerId'])
         if row is None or row['ContainerName']!=member['ContainerName'] or row['CarrierId']!=cid: raise ValueError('载具成员读取期间变化。')
         records.append(row)
+    return {'configuration':carrier,'members':records,'tracking_identity':await carrier_tracking_identity(cid)}
+
+
+async def carrier_tracking_identity(cid):
     links=await q.sql_rows('SELECT r.ResourceId,p.isTrackingContainerId,c.isCarrier,c.isAssociatedCarrierId '
         'FROM ResourceDef r JOIN ProductionStatus p ON p.ProductionStatusId=r.ProductionStatusId '
         'LEFT JOIN Container c ON c.ContainerId=p.isTrackingContainerId WHERE r.ResourceId='+q.literal(cid),1)
@@ -37,7 +41,7 @@ async def carrier_view(cid):
     link=links[0]
     if link['isTrackingContainerId'] and (link['isCarrier']!='true' or link['isAssociatedCarrierId']!=cid):
         raise ValueError('载具跟踪容器的双向身份不一致。')
-    return {'configuration':carrier,'members':records,'tracking_identity':link}
+    return link
 
 
 async def scope_view(target):

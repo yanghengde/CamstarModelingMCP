@@ -102,12 +102,15 @@ async def prepare_production_station_transition(container_name: str, action: Lit
         container_instance_id: str | None=None, path_name: str | None=None,
         resource_name: str | None=None, comments: str='', target_workflow_name: str | None=None,
         target_workflow_revision: str | None=None, target_step_name: str | None=None,
-        change_status_reason: str | None=None) -> str:
+        change_status_reason: str | None=None, related_container_ids: list[str] | None=None,
+        preserve_activity_workflow: bool=False) -> str:
     """明确准备分步生产流程：enter原生MoveIn；exit/complete原生MoveStd，绝非MoveOut失败后的自动替代。
     exit须先全部独立吞吐已提交核实并明确真实路径；complete沿真实路径移入IsLastStep生产完成节点。
     不补报吞吐、不扣不良、不跳过原生采集/签名/培训/计时等校验，不直接修改工单状态或日期。
     失败立即停止该容器流程；每步独立提交而非跨步骤原子事务，未知先查原事务不重试。
     close 使用独立 Close，原因可选。nonstandard_move 使用 MoveNonStd，须明确目标 Workflow、版本和步骤。
+    层级/载具须确认除目标外的完整关联容器 ID（含目标最多 8 个），先做原生预检并展示实际核对范围。
+    活动流程限单个容器且须明确 preserve_activity_workflow=true，保留原生校验、流程及当前活动。
     """
     try:
         services = {'enter': 'MoveIn', 'exit': 'MoveStd', 'complete': 'MoveStd',
@@ -121,7 +124,11 @@ async def prepare_production_station_transition(container_name: str, action: Lit
                      target_step_name=target_step_name, change_status_reason=change_status_reason)
         if action in ('close', 'nonstandard_move'):
             args.update(extra)
-        elif any(value is not None for value in extra.values()):
+            if related_container_ids is not None:
+                args['related_container_ids'] = related_container_ids
+            if preserve_activity_workflow:
+                args['preserve_activity_workflow'] = preserve_activity_workflow
+        elif any(value is not None for value in extra.values()) or related_container_ids is not None or preserve_activity_workflow:
             raise ValueError('只在关闭或非标准移站时提供相应专用参数。')
         snap=await asyncio.wait_for(station_snapshot(args),60)
         args['container_instance_id']=snap['container_id']
@@ -129,9 +136,14 @@ async def prepare_production_station_transition(container_name: str, action: Lit
         with p.db_connect() as db:
             db.execute('INSERT INTO plans VALUES (?,?,?,?,?,NULL)',(key,signature,
                 raw_json({'arguments':args,'snapshot':snap}),'ready',time.time()))
-        return raw_json({'plan_id':key,'plan_digest':signature,'state':'ready','request':snap['body'],
+        result = {'plan_id':key,'plan_digest':signature,'state':'ready','request':snap['body'],
             'service':snap['service'],'action':action,'execute_tool':'execute_production_station_transition',
-            'atomic_with_other_steps':False,'writes_executed':False,'native_dynamic_validation_verified':False})
+            'atomic_with_other_steps':False,'writes_executed':False,'native_dynamic_validation_verified':False}
+        if 'native_preview' in snap:
+            from tools.container_lifecycle import confirmation_scope
+            result['native_nonexecuting_preview'] = snap['native_preview']
+            result['confirmation_scope'] = confirmation_scope(snap)
+        return raw_json(result)
     except (ValueError,TypeError,KeyError,AttributeError,asyncio.TimeoutError) as exc:
         return raw_json({'executable':False,'error':str(exc)})
 

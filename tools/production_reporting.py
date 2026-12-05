@@ -128,11 +128,16 @@ def ensure_no_unresolved_throughput(cid, services=None):
     with db_connect() as db:
         for payload, in db.execute("SELECT payload FROM plans WHERE state IN ('unknown','in_flight')"):
             snap = json.loads(payload)['snapshot']
-            if (snap['environment'] == CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/') and snap['container_id'] == cid
+            if (snap['environment'] == CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/') and cid in station_participants(snap)
                     and (services is None or snap.get('service') in services)):
                 if snap.get('service') in ('Close', 'MoveNonStd'):
                     raise ValueError('此容器有未核实的关闭或非标准移站请求，先核对原事务。')
                 raise ValueError('此容器有未核实吞吐请求；不能通过普通移站绕过占用。')
+
+
+def station_participants(snap):
+    scope = snap.get('related_scope')
+    return set(scope['records']) if scope else {snap['container_id']}
 
 
 @contextmanager
@@ -385,8 +390,12 @@ def confirmation_summary(plan_id, plan_digest):
         if snap['service'] in AUXILIARY_SERVICES:
             return '确认容器业务事务。\n' + raw_json({'service': snap['service'], 'request': snap['body']})
         if snap['service'] in ('MoveIn', 'MoveStd', 'Close', 'MoveNonStd'):
-            return '独立容器流转步骤，核对服务及目标。\n' + raw_json({
-                'service': snap['service'], 'action': snap['action'], 'request': snap['body']})
+            from tools.container_lifecycle import confirmation_scope
+            summary = {'service': snap['service'], 'action': snap['action'], 'request': snap['body']}
+            scope = confirmation_scope(snap)
+            if scope:
+                summary['confirmation_scope'] = scope
+            return '请确认容器流转事务、目标及影响范围。\n' + raw_json(summary)
         if snap['service'] == 'ContainerDefect':
             return '登记不良并保留在制数量：\n' + raw_json({'request': snap['body'],
                 'reject_qty': snap['reject_qty'], 'quantity_deduction': False}) + '\n不良件数与缺陷次数分开；未知结果不重试。'
@@ -435,8 +444,9 @@ async def execute_container_throughput(plan_id: str, plan_digest: str) -> str:
                 row = db.execute('SELECT digest,payload,state,created FROM plans WHERE id=?', (plan_id,)).fetchone()
             data = checked_plan(row, plan_digest)
             snap = data['snapshot']
+            participants = station_participants(snap)
             if snap['service'] in ('Close', 'MoveNonStd') or snap['service'] in AUXILIARY_SERVICES:
-                lifecycle_lock.enter_context(container_execution_locks([snap['container_id']]))
+                lifecycle_lock.enter_context(container_execution_locks(participants))
             current = await asyncio.wait_for(checked_snapshot(data['arguments']), timeout=60)
             if digest(current) != plan_digest:
                 raise ValueError('容器状态、配置、数量或历史发生变化，请重新准备。')
@@ -448,7 +458,7 @@ async def execute_container_throughput(plan_id: str, plan_digest: str) -> str:
                 checked_plan(stored, plan_digest)
                 for payload, in db.execute("SELECT payload FROM plans WHERE state IN ('in_flight','unknown')"):
                     other = json.loads(payload)['snapshot']
-                    if other['environment'] == snap['environment'] and other['container_id'] == snap['container_id']:
+                    if other['environment'] == snap['environment'] and participants & station_participants(other):
                         raise ValueError('此容器有未核实吞吐请求，先核对原事务。')
                 db.execute("UPDATE plans SET state='in_flight' WHERE id=?", (plan_id,))
             outcome = {'submitted': True, 'state': 'unknown', 'transaction_verified': False,

@@ -26,6 +26,12 @@ def test_welcome_capabilities_button_shows_business_overview():
     assert reply and reply.startswith('# 系统能力')
     assert '| 业务场景 | 可以做什么 |' in reply
     assert '查询工单进度' in reply and '查看可维护的配置' in reply and '维修工单建模' in reply
+    acceptance = reply.split('<summary>查看已通过现场验收的范围</summary>', 1)[1].split('</details>', 1)[0]
+    assert '| 能力 | 已验收范围 | 适用边界 |' in acceptance
+    for title in ('吞吐量与整单报工', 'BOM 维护', '设备主数据与资源生产事务', '多成员抽样批报废'):
+        assert f'| {title} |' in acceptance
+    assert '两成员现场样本' in acceptance and '1–20 个符合条件的基础成员' in acceptance
+    assert '资源 BOM、幻影 BOM、整份删除和替代料表写入已接入，待现场验收' in acceptance
     assert 'MES 权限、现场配置和对象状态' in reply
     assert all(text not in reply for text in (
         '优先级', '尚缺范围', '当前进程注册', '最近复核', '2424886', '13369354', 'JobControls', 'P1', 'P2',
@@ -42,13 +48,21 @@ def test_generic_capability_reply_uses_active_tools_and_keeps_gaps_available():
     gap_question = '请列出能力清单中尚未完成的项目'
     assert capabilities.needs_capability_refresh([{'role': 'user', 'content': gap_question}])
     assert capabilities.render_capability_overview(gap_question, raw) is None
+    acceptance_question = '请列出已通过现场验收的能力'
+    assert capabilities.needs_capability_refresh([{'role': 'user', 'content': acceptance_question}])
+    assert capabilities.render_capability_overview(acceptance_question, raw) is None
     assert '独立工单下发' in capabilities.capability_context(raw)
     assert '独立工单下发' not in reply
     for group in data['groups']:
         for tool in group['tools']:
-            if tool['name'] == 'get_mfgorder_production_summary':
+            if tool['name'] in {'get_mfgorder_production_summary', 'execute_quality_transaction'}:
                 tool['status'] = 'disabled'
-    assert '查询工单进度' not in capabilities.render_capability_overview(QUESTION, json.dumps(data))
+    for item in data['capability_gaps']['items']:
+        if item['id'] == 'G06':
+            item['status'] = 'validation_pending'
+    filtered = capabilities.render_capability_overview(QUESTION, json.dumps(data))
+    assert '查询工单进度' not in filtered
+    assert '| 多成员抽样批报废 |' not in filtered and '| BOM 维护 |' not in filtered
     assert capabilities.render_capability_overview(QUESTION, '{"error":"unavailable"}') is None
     assert capabilities.render_capability_overview('你具备哪些能力？只列设备资源', raw) is None
 

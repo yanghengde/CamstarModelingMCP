@@ -126,8 +126,8 @@
       "status": "partial",
       "field_validation_pending": true,
       "priority": "P1",
-      "current": "容器流转计划已接入原生Close和指定固定目标的MoveNonStd，复用单次提交及原生历史核实。",
-      "missing": "新增写入待现场验收；层级、载具和活动流程场景未开放。",
+      "current": "原生 Close 和固定目标 MoveNonStd 已接入。完整层级、跟踪载具及保留当前活动的独立容器支持受限预检、准备、单次执行和原生历史核实。",
+      "missing": "扩展场景现场写入待验收。关闭载具跟踪根前须先解除装载与跟踪；活动推进和层级/活动组合尚未开放。原生预检省略签名要求时保留 MES 签名校验。",
       "contracts": [
         "Shopfloor/Close",
         "Shopfloor/MoveNonStd"
@@ -135,9 +135,10 @@
       "code": [
         "tools/container_lifecycle.py",
         "tools/production_station.py",
+        "tools/production_reporting.py",
         "core/tool_catalog.py"
       ],
-      "next_step": "核实目标步骤、当前状态、关闭前置及回读历史。"
+      "next_step": "使用隔离样本验收层级、跟踪载具及活动流程的写入和关联对象回读。"
     },
     {
       "id": "G04",

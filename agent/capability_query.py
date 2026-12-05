@@ -48,6 +48,28 @@ BUSINESS_CAPABILITIES = (
 )
 
 
+FIELD_VALIDATED_CAPABILITIES = (
+    ('G02', '吞吐量与整单报工', (
+        'prepare_container_throughput', 'execute_container_throughput',
+        'prepare_production_station_transition', 'execute_production_station_transition',
+    ), '部分吞吐、分步进出站、工单进度、两类不良处置和良品关联、分别统计人工分钟与自动历时，以及过站触发整单生产完成。',
+       '目前采用分步进站、报工和移站。复杂父子容器、返工、签名及必填采集路线尚待验收。'),
+    ('G06', 'BOM 维护', (
+        'prepare_bom_change', 'execute_bom_change', 'prepare_product_bom_binding', 'compare_bom_versions',
+    ), '标准 BOM 基础与明细维护、复制升版、关联产品和比较版本。',
+       '资源 BOM、幻影 BOM、整份删除和替代料表写入已接入，待现场验收。既有工单及容器用料清单的批量迁移尚未接入。'),
+    ('G07', '设备主数据与资源生产事务', (
+        'prepare_resource_change', 'prepare_resource_activation', 'prepare_resource_setup',
+        'prepare_resource_throughput', 'prepare_resource_collection', 'execute_resource_change',
+    ), '设备创建与修改、启用或停用日期型保养要求、停机与恢复、记录带明确单位的主副吞吐量，以及普通设备点检落账。',
+       '分组采集暂不可提交。父子设备级联、零件/HV、删除、状态模型迁移和现场维修任务执行不在已验收范围。'),
+    ('G10', '多成员抽样批报废', (
+        'prepare_sampling_lot_scrap', 'execute_quality_transaction',
+    ), '两成员现场样本经整批报废后归零关闭，保留成员归属与批级任务，并核对了原生批及成员历史。',
+       '工具适用于 1–20 个符合条件的基础成员。复杂签名、全检组合和其他故障下的整批回滚仍需单独验证。'),
+)
+
+
 def needs_capability_refresh(messages):
     start = max((i for i, m in enumerate(messages) if m.get('role') == 'user'), default=-1)
     if start < 0:
@@ -56,6 +78,7 @@ def needs_capability_refresh(messages):
     intent = re.search(r'你(?:目前|现在|当前)?(?:具备|有|支持|能做).{0,15}(?:能力|功能|什么|哪些)|'
                        r'(?:能力|功能)(?:目录|清单|列表|介绍)|(?:介绍|列出|更新|刷新).{0,12}能力|'
                        r'哪些能力.{0,10}(?:未完成|没完成|待验收|未接入|没封装|没有封装)|'
+                       r'(?:已经?|现场|通过).{0,8}验收.{0,6}(?:能力|范围)|'
                        r'(?:支持|查看).{0,6}哪些(?:业务|操作|能力|功能)|'
                        r'what can you do|your capabilities', text, re.I)
     return bool(intent) and not any(m.get('role') == 'tool' and m.get('name') == 'get_capabilities'
@@ -101,7 +124,7 @@ def render_capability_overview(message, raw):
     if re.search(r'详细|参数|schema|对比|比较|为什么|如何|接口|原理|只|仅|特别|重点|针对|关于|方面|'
                  r'质量|工单|产品|资源|采集|物料|设备|容器|工艺|路线|审批|检验|生产|BOM|SPC|'
                  r'SQL|JSON|英文|English|格式|不要|修改|修复|代码|开发|文件|调整|设置|'
-                 r'尚不支持|不支持哪些|尚未完成|没完成|未完成|待验收|待现场验收|缺口|未接入|没封装|没有封装|具体限制', message, re.I):
+                 r'尚不支持|不支持哪些|尚未完成|没完成|未完成|现场验收|已验收|待验收|缺口|未接入|没封装|没有封装|具体限制', message, re.I):
         return None
     try:
         data = json.loads(raw)
@@ -135,6 +158,14 @@ def render_capability_overview(message, raw):
             for item in modeling:
                 lines.append('- **' + cell(item['title']) + '**。' + cell(item['summary']))
             lines += ['', '</details>']
+        validated = {item['id'] for item in gaps['items'] if item.get('status') == 'implemented'}
+        validated_rows = [f'| {cell(title)} | {cell(scope)} | {cell(boundary)} |'
+                          for key, title, tools, scope, boundary in FIELD_VALIDATED_CAPABILITIES
+                          if key in validated and available.issuperset(tools)]
+        if validated_rows:
+            lines += ['', '<details><summary>查看已通过现场验收的范围</summary>', '',
+                      '| 能力 | 已验收范围 | 适用边界 |', '|---|---|---|', *validated_rows,
+                      '', '</details>']
         lines += ['', '能否提交取决于 MES 权限、现场配置和对象状态。预览后可根据提示核对条件及提交结果。']
         return '\n'.join(lines)
     except (ValueError, TypeError, KeyError, AttributeError):

@@ -176,3 +176,126 @@ def test_recovery_tools_register():
     assert {'prepare_component_correction', 'issue_components', 'reconcile_component_issue',
             'prepare_production_station_transition', 'execute_production_station_transition',
             'verify_production_transaction'} <= tools
+
+
+@pytest.mark.parametrize('action', ['close', 'nonstandard_move'])
+def test_related_lifecycle_prepares_and_claims_the_complete_hierarchy(monkeypatch, tmp_path, action):
+    monkeypatch.setattr(production, 'PLAN_DB', tmp_path / 'production.sqlite')
+    monkeypatch.setattr(issues, 'PLAN_DB', tmp_path / 'material.sqlite')
+    before = {'ContainerId': C, 'ContainerName': 'C', 'CDOTypeId': '1040', 'Status': '1',
+              'InProcess': 'false', 'InRework': 'false', 'isCarrier': 'false', 'ParentContainerId': '',
+              'ChildCount': '1', 'CurrentHoldCount': '0', 'ProductionComplete': 'false',
+              'CurrentStatusId': M, 'WorkflowStepId': S, 'SpecId': F, 'CurrentStepPass': '1',
+              'Qty': '10', 'Qty2': '0', 'UOMId': U, 'UOM2Id': None}
+    child = {**before, 'ContainerId': A, 'ContainerName': 'Child', 'ParentContainerId': C, 'ChildCount': '0'}
+    view = {'root_id': C, 'containers': {C: before, A: child}, 'children': {C: [A], A: []}, 'carriers': {}}
+    monkeypatch.setattr(life, 'scope_view', AsyncMock(return_value=view))
+    state = {C: before, A: child}
+
+    async def current(name, cid):
+        return {'Status': 1, 'Step': ref('S', S), 'Workflow': ref('WF', W),
+                'ContainerLevel': ref('BOX', L)}, cid
+
+    async def query(sql):
+        if 'WHERE CurrentStatusId' in sql:
+            return [{'ContainerId': C}, {'ContainerId': A}]
+        return []
+
+    async def request(method, path, *, body, params, **kwargs):
+        calls.append(params['execute'])
+        if params['execute'] == 'true':
+            return '{}'
+        data = {'Container': ref('C', C), 'Comments': body['comments'], 'ESigRequirement': None,
+                'AdditionalESigReqs': [], 'IncludeChildren': 'true', 'ChildCount': '1', 'ProcessESignatures': 'true'}
+        if action == 'nonstandard_move':
+            data.update(MoveAllQty='true', Close='false', ToWorkflow=ref('New', W, Revision='B', UseRor='false'),
+                        ToSpecStep=ref('Target', T, Parent={'InstanceId': W}))
+        return json.dumps({'data': data})
+
+    calls = []
+    monkeypatch.setattr(production, 'container_state', current)
+    monkeypatch.setattr(production, 'query_rows', query)
+    monkeypatch.setattr(production, 'request', request)
+    monkeypatch.setattr(life, 'persistent_state', AsyncMock(side_effect=lambda cid: state[cid]))
+    monkeypatch.setattr(life, 'persistent_step', AsyncMock(return_value={'WorkflowId': W}))
+    monkeypatch.setattr(life.ReadContext, 'resolve', AsyncMock(return_value={'AllowMove': True}))
+    monkeypatch.setattr(life, 'destination', AsyncMock(return_value={
+        'workflow': {'name': 'New', 'revision': 'B', 'instanceId': W, 'useROR': False},
+        'step': {'WorkflowStepName': 'Target', 'WorkflowStepId': T}, 'spec': {'instanceId': F},
+    }))
+    options = {} if action == 'close' else {'target_workflow_name': 'New', 'target_workflow_revision': 'B',
+                                          'target_step_name': 'Target'}
+    incomplete = run(station.prepare_production_station_transition('C', action, C, related_container_ids=[B], **options))
+    assert incomplete['executable'] is False and calls == []
+    plan = run(station.prepare_production_station_transition('C', action, C, related_container_ids=[A], **options))
+    assert plan['state'] == 'ready', plan
+    assert {row['instanceId'] for row in plan['confirmation_scope']['participants']} == {A, C}
+    ids = {key: plan[key] for key in ('plan_id', 'plan_digest')}
+    assert 'Child' in production.confirmation_summary(**ids)
+    assert run(station.execute_production_station_transition(**ids))['state'] == 'unknown'
+    assert calls == ['false', 'false', 'true']
+    with pytest.raises(ValueError, match='未核实'):
+        production.ensure_no_unresolved_throughput(A)
+    assert run(station.execute_production_station_transition(**ids))['submitted'] is False
+    stored = run(production.get_container_throughput_plan(plan['plan_id']))['plan']['snapshot']
+    after = {**before, 'Status': '2', 'ChildCount': '0'} if action == 'close' else {**before, 'WorkflowStepId': T}
+    changed_child = {**child, 'Status': '2'} if action == 'close' else {**child, 'WorkflowStepId': T}
+    if action == 'nonstandard_move':
+        monkeypatch.setattr(production, 'query_rows', AsyncMock(side_effect=[[{'ContainerId': A}], [{'ContainerId': A}], []]))
+    with pytest.raises(ValueError, match='关联容器实际'):
+        asyncio.run(life.scope_receipt(stored, after))
+    state[A] = changed_child
+    assert asyncio.run(life.scope_receipt(stored, after))['scope_verified']
+
+
+def test_active_workflow_preview_requires_native_workflow_validation(monkeypatch):
+    row = {'ContainerId': C}
+    activity = {'ActivityStepId': S}
+    body = {'container': {'name': 'C', 'instanceId': C}}
+    data = {'Container': ref('C', C), 'ESigRequirement': None, 'AdditionalESigReqs': [], 'ProcessESignatures': 'true',
+            'ActivityWorkflowAllowed': 'true', 'ActivityWorkflowValidation': 'true', 'CurrentActivity': ref('S', S)}
+    request = AsyncMock(side_effect=lambda *a, **k: json.dumps({'data': data}))
+    monkeypatch.setattr(production, 'request', request)
+    assert asyncio.run(life.native_preview('Close', body, row, None, activity))['ActivityWorkflowAllowed'] == 'true'
+    assert request.call_args.kwargs['params']['execute'] == 'false'
+    data['ActivityWorkflowValidation'] = 'false'
+    with pytest.raises(ValueError, match='活动流程'):
+        asyncio.run(life.native_preview('Close', body, row, None, activity))
+    data['ActivityWorkflowValidation'] = 'true'
+    del data['ESigRequirement']
+    assert asyncio.run(life.native_preview('Close', body, row, None, activity))['unreported_signature_fields'] == ['ESigRequirement']
+    data['ProcessESignatures'] = 'false'
+    with pytest.raises(ValueError, match='签名'):
+        asyncio.run(life.native_preview('Close', body, row, None, activity))
+
+
+def test_activity_receipt_requires_the_same_workflow_activity_and_task(monkeypatch):
+    before = {'ActivityWorkflowStatusId': A, 'ContainerId': C, 'ActivityStatusId': B,
+              'ActivityStepId': S, 'ActivityEndProcessing': 'false', 'ActivityState': '1', 'LastCompletedTaskId': P}
+    current = {**before, 'CurrentStatusId': M}
+    monkeypatch.setattr(life, 'activity_context', AsyncMock(side_effect=[current, {**current, 'LastCompletedTaskId': W}]))
+    snap = {'container_id': C, 'activity_context': before}
+    evidence = asyncio.run(life.scope_receipt(snap, {'ActivityWorkflowStatusId': A}))
+    assert evidence['preserved_activity_workflow'] == current
+    with pytest.raises(ValueError, match='活动状态发生变化'):
+        asyncio.run(life.scope_receipt(snap, {'ActivityWorkflowStatusId': A}))
+
+
+def test_tracked_carrier_close_limits_effect_to_the_selected_member(monkeypatch):
+    member = {'ContainerId': C, 'ContainerName': 'Member', 'CDOTypeId': '1040', 'Status': '1',
+              'InProcess': 'false', 'InRework': 'false', 'CurrentHoldCount': '0', 'isCarrier': 'false',
+              'CurrentStatusId': M, 'WorkflowStepId': S, 'ParentContainerId': A, 'CarrierId': B, 'ChildCount': '0'}
+    tracking_root = {**member, 'ContainerId': A, 'ContainerName': 'Tracking root', 'isCarrier': 'true',
+                     'ChildCount': '1', 'ParentContainerId': '', 'CarrierId': ''}
+    link = {'ResourceId': B, 'isTrackingContainerId': A, 'isCarrier': 'true', 'isAssociatedCarrierId': B}
+    view = {'root_id': A, 'containers': {A: tracking_root, C: member}, 'children': {A: [C], C: []},
+            'carriers': {B: {'members': [member], 'tracking_identity': link}}}
+    monkeypatch.setattr(life, 'scope_view', AsyncMock(return_value=view))
+    monkeypatch.setattr(life, 'persistent_state', AsyncMock(return_value=tracking_root))
+    scope = asyncio.run(life.related_scope(C, member, {'action': 'close', 'related_container_ids': [A]}))
+    assert scope['affected'] == [C] and scope['carriers'][B]['members'] == [C]
+    with pytest.raises(ValueError, match='关闭载具跟踪根'):
+        asyncio.run(life.related_scope(A, tracking_root, {'action': 'close', 'related_container_ids': [C]}))
+    view['carriers'][B]['tracking_identity'] = {**link, 'isAssociatedCarrierId': P}
+    with pytest.raises(ValueError, match='双向核实'):
+        asyncio.run(life.related_scope(C, member, {'action': 'close', 'related_container_ids': [A]}))

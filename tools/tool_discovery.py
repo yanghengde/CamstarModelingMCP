@@ -228,7 +228,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'get_mfgorder_production_summary': '全工单当前关联容器、按工序/单位/冲销状态分组原始吞吐及原生CompletedQty/ScrapQty。完工日期与后置过程分开；本应用良品/不良台账与双口径工时分别用get_production_reports/get_production_worktime，不汇总多工序吞吐为产量。',
         'verify_production_transaction': '按请求标记及原生历史核对吞吐、缺陷、进站、移站、关闭、发运及标签请求。空、错或已冲销的历史保留结果未知。标签请求记录仅核实到MES。',
         'reconcile_transaction_batch': '一次核对 2 到 8 份明确的原计划。生产、物料、采集、资源、BOM 和采集定义沿用各自的原生证据规则，逐项返回结果。仅证据充分时更新对应本地终态，不写 MES。',
-        'prepare_production_station_transition': 'enter=MoveIn，exit/complete=独立MoveStd。close=原生关闭，nonstandard_move=明确目标路线版本及步骤的全量移站。新增动作限独立容器，现场写入待验收。',
+        'prepare_production_station_transition': 'enter=MoveIn，exit/complete=独立MoveStd。close=原生关闭，nonstandard_move=固定目标路线版本和步骤的全量移站。层级/跟踪载具须确认完整关联ID并通过原生预检；单容器活动流程须明确保留原活动。扩展写入待现场验收。',
         'prepare_component_correction': '按原发料明细准备单笔模式5退料或替换。复用issue_components单次提交和原生回执核实，现场写入待验收。',
         'execute_production_station_transition': '单次执行进站、移站、关闭、发运及标签计划。提交前重核原计划，结果未知时按原生历史核实。',
         'prepare_container_auxiliary_action': '准备全量发运、标签打印、过程计时停止、明确任务计时暂停或固定版本文档挂接与移除。共用生产流转执行与原生核实。新增附件和暂停写入待现场验收。',

@@ -50,4 +50,10 @@ END2的ProductionCompleteDateGMT为2026-11-08T09:40:26.000，由原生过站触�
 
 `prepare_production_station_transition(action="close")` 使用原生 Close。 `action="nonstandard_move"` 使用原生 MoveNonStd，须明确目标 Workflow 名称、固定版本及真实 Spec 步骤。两者共享既有执行及 `verify_production_transaction` 核实入口，执行一次后按交易标记和持久状态核对。非标准移站另核对 MoveHistory 的实际来源步骤、目标、数量和关闭标志。
 
-本入口覆盖活动、持久进站标志为否且无父子、载具、冻结及返工状态的独立容器。容器视图用于确认身份和当前步骤，进站状态以持久 CurrentStatus.InProcess 为准。目标完成节点使用已有生产完成动作。现场写入与原生拒绝案例仍待验收。
+适用容器必须为活动、未进站、无冻结、返工或物料占用。非标准移站的目标须为非完成 Spec 步骤，生产完成节点继续使用 `action="complete"`。
+
+- **层级及跟踪载具**。使用 `related_container_ids` 提供目标之外的完整关联容器 ID，含目标最多 8 个。可选择整棵层级根或单个叶容器。整层关闭要求原生预检确认关闭子容器，整层移站要求完整受影响范围共享原生状态。载具须能双向核实跟踪身份，关闭载具跟踪根须先解除装载和跟踪关系。
+- **活动流程**。独立容器可明确传 `preserve_activity_workflow=true`，仅处理 MES 允许保留当前流程、活动及原生校验的事务。活动完成、切换和层级/活动组合须单独处理。
+- **执行与核对**。预检为 `execute=false`。现场回显开启原生签名校验，但可能省略签名要求字段，计划会标记省略项，提交沿用 MES 校验。提交前重核并锁定全部关联容器，按原标记、原生历史和完整原对象回读确认结果。证据不符时继续保留未知状态。
+
+扩展已通过本地回归。现场探测已核对 Close 和 MoveNonStd Swagger 及独立容器非执行预检，尚无扩展场景现场写入验收证据。
