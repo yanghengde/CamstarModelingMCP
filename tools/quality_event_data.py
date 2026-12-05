@@ -19,7 +19,8 @@ from core.signature_channel import verified_channel
 from config import CAMSTAR_SHOPFLOOR_BASE_URL
 
 SERVICE='UpdateEventData';SERVICE_TYPE=8764;DATA_TYPE=8085;DETAIL_TYPE=8087
-TEXT={'problem_description':('ProblemDescription',255),'device_location':('DeviceLocation',30)}
+TEXT={'problem_description':('ProblemDescription',255),'device_location':('DeviceLocation',30),
+      'recall_number':('RecallNumber',30),'rma_number':('RMANumber',30)}
 DATA_TEXT={'CauseCodeName':30,'MaintenanceReqName':30,'MaintenanceReqRev':30,'NonconformanceNumber':30,'OperationName':30,
     'ProductName':30,'ProductRev':15,'ResourceName':30,'SpecName':30,'SpecRev':15,'WorkCenterName':30,'WorkflowName':30,
     'WorkflowRev':15,'DeviceLocation':30,'EventDate':30,'ProblemDescription':255,'RecallNumber':30,'ReturnedContactName':30,
@@ -57,6 +58,8 @@ class EventDataChanges(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     problem_description:str|None=Field(default=None,max_length=255)
     device_location:str|None=Field(default=None,max_length=30)
+    recall_number:str|None=Field(default=None,max_length=30)
+    rma_number:str|None=Field(default=None,max_length=30)
     date_received:str|None=Field(default=None,max_length=50,description='EventData收到日期，完整到秒且含明确时区偏移量；null保持，不改Event发生/报告时间。')
     report_date:str|None=Field(default=None,max_length=50,description='EventData扩展报告日期，完整到秒且含明确时区偏移量；null保持，不是Event.ReportedDate。')
 
@@ -67,7 +70,7 @@ EventDataTextChanges=EventDataChanges
 
 def changes(args):
     values=EventDataChanges.model_validate(args['changes']).model_dump(exclude_none=True)
-    if not values:raise ValueError('至少明确修改问题描述、设备位置或收到/报告日期；省略/null保持，不自动补写。')
+    if not values:raise ValueError('至少明确修改一个受支持的扩展字段；省略/null保持。')
     for key,value in values.items():
         if key in TEXT:u.text_value(value,key,TEXT[key][1])
         else:dates.utc(value)
@@ -362,7 +365,7 @@ async def inspect(snap):
 async def get_quality_event_data_context(event_name:str,organization_name:str,event_instance_id:str|None=None,include_date_storage:bool=False)->str:
     """只读已有标准EventData扩展资料及受限维护条件。仅已提交Active Category1基础Event、已有8085 EventData，无流程/审批/检查表/NCR/法规报告/客户/自定义数据或批次失败日志等复杂明细。
     固定UpdateEventData Load保持完整原Event与28项扩展映射值/禁用清单，核对当前员工Edit/责任人角色及签名/采集要求。原生PreValidate强制内部执行，禁止普通POST假预览；此入口无计划、无业务保存。
-    支持明确问题描述(255 UTF-16字符)/设备位置(30)及扩展收到日期date_received、报告日期report_date。日期核验可include_date_storage=true读取四列实际类型/精度；默认不增加日期元数据依赖，不授权写入。日期须完整明确偏移量、最多7位小数；datetime只接收整秒，datetime2拒绝超精度输入。
+    支持问题描述、设备位置、召回编号、RMA编号及扩展收到和报告日期。日期核验可include_date_storage=true读取四列实际类型/精度；默认不增加日期元数据依赖，不授权写入。日期须完整明确偏移量、最多7位小数；datetime只接收整秒，datetime2拒绝超精度输入。
     收到/报告日期是EventData日期，不改Event发生/报告时间、不猜MES时区或两种日期先后顺序。任意现场EventCustomData字段无标准业务结构，不自动发现成可写、不接通用字典。不授权签名、改分类、创建替代数据、提交或关闭事件。
     """
     try:
@@ -383,11 +386,11 @@ async def get_quality_event_data_context(event_name:str,organization_name:str,ev
 
 @mcp.tool
 async def prepare_quality_event_data_update(event_name:str,organization_name:str,changes:EventDataChanges,comments:str,event_instance_id:str|None=None)->str:
-    """准备已有标准EventData文字和日期维护，至少一项明确变化；changes仅problem_description(255)/device_location(30 UTF-16字符)、date_received收到日期、report_date报告日期。省略/null保持，文字空串可清除，日期空串/清除拒绝。先get_quality_event_data_context核对。
+    """准备已有标准EventData维护。支持problem_description、device_location、recall_number、rma_number、date_received、report_date。至少一项明确变化，省略/null保持，文字空串可清除。
     日期须完整含明确偏移量、最多7位小数；UTC由明确输入推导，不补当前时间或MES时区，不改Event发生/报告时间、不臆定收到/报告日期先后。准备自动核对四列实际SQL类型/精度；datetime仅整秒，datetime2必须精确可表示，不截断/舍入。同一时刻仅格式或偏移量变化保留原日期对，不算日期修改。
     仅已提交Active Category1、原8085数据且无复杂关联，当前责任人/原生角色授权、Edit、同次内存会话核实，验证证书HTTPS；签名/采集要求拒绝。保持原Event映射、分类/归属、28项数据映射及禁用事务，不新建或替换数据。
     准备只固定Load/本地静态差异，无普通execute=false POST（PreValidate会强制内部执行）。系统确认后execute_quality_transaction单次UpdateEventData实际保存；unknown不重试，inspect仅原ID证据，最终人工证据review。不执行提交/分流/关闭或任意EventCustomData/客户/批次/失败明细。
     """
     try:values=EventDataChanges.model_validate(changes).model_dump()
-    except (ValueError,TypeError):return q.encode(dict(submitted=False,error='扩展资料变更只允许问题描述/设备位置及明确收到/报告日期的封闭结构；不接收身份、口令或任意自定义字段。'))
+    except (ValueError,TypeError):return q.encode(dict(submitted=False,error='扩展资料变更仅接受工具声明的标准字段。'))
     return await p.prepare('event_data_update',dict(event_name=event_name,organization_name=organization_name,event_instance_id=event_instance_id,changes=values,comments=comments))

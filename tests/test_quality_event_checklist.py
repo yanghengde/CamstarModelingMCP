@@ -79,6 +79,19 @@ def test_native_null_response_item_still_counts_as_actual_response(env):
     assert not detail['execution_ready']
 
 
+def test_close_requires_saved_complete_original_checklist(env):
+    with pytest.raises(ValueError):
+        asyncio.run(checklist.completed_for_close(env['event']))
+    env['event']['ChecklistSaved']=True
+    env['entries'][0]['UserComments']='Reviewed'
+    with pytest.raises(ValueError):
+        asyncio.run(checklist.completed_for_close(env['event']))
+    env['responses']=[dict(ChecklistActualResponseId=RESPONSE,ChecklistEntryId=ENTRY,
+        CDOTypeId=8140,ChangeCount=1,ResponseItemId=None)]
+    state=asyncio.run(checklist.completed_for_close(env['event']))
+    assert state['checklist']['ChecklistId']==CHECKLIST
+
+
 @pytest.mark.parametrize('mode', ['checklist_parent', 'entry_parent', 'entry_type', 'duplicate_entry',
     'entry_limit', 'response_limit', 'response_parent', 'duplicate_response', 'unknown_comment_rule', 'missing_field', 'changing'])
 def test_incomplete_or_replaced_original_evidence_is_rejected(env, mode):

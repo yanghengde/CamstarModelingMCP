@@ -64,6 +64,20 @@ def test_complex_events_rejected_before_native_preview(env,field,value):
     (env['extra'] if field in env['extra'] else env['event'])[field]=value
     assert 'error' in prepare();c.request.assert_not_awaited()
 
+
+def test_saved_checklist_close_rechecks_snapshot_before_submit(env,monkeypatch):
+    env['event'].update(ChecklistId=OTHER,ChecklistSaved=True)
+    row=dict(ChecklistId=OTHER,ParentId=EVENT,IsFrozen=False,ChangeCount=1)
+    check=dict(configured=True,checklist_saved=True,checklist=row,entries=[],responses=[])
+    monkeypatch.setattr(c.checklist,'completed_for_close',AsyncMock(side_effect=lambda _:copy.deepcopy(check)))
+    out=prepare(allow_completed_checklist=True)
+    assert out.get('state')=='ready',out
+    assert 'checklist' in out['server_context']
+    assert 'checklist' not in out['request_preview']['body']
+    row['ChangeCount']=2
+    assert 'error' in execute(out)
+    env['client'].request.assert_not_awaited()
+
 @pytest.mark.parametrize('mode',['ncr','approval','regulatory','signature','all_signature'])
 def test_no_linked_or_approval_or_signature_bypass(env,mode):
     if mode=='ncr':env['links']=[dict(NonconformanceReportId=NCR,EscalatedEventId=EVENT,ContainerId=CONT,ChangeCount=1)]

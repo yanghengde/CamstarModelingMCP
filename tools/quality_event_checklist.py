@@ -109,6 +109,15 @@ def assessment(state):
                 native_validation_verified=False)
 
 
+async def completed_for_close(event):
+    state=await snapshot(event)
+    result=assessment(state)
+    if (not state['configured'] or state['checklist_saved'] is not True or not state['entries']
+            or not result['required_entries_satisfied'] or result['checklist_frozen'] or result['frozen_entry_ids']):
+        raise ValueError('关闭要求原检查表已保存，包含完整且未冻结的条目、必填响应及评论。')
+    return state
+
+
 async def save_contract():
     try:
         raw = await request('GET', '/swagger/UpdateEventChecklist/swagger.json',

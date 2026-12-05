@@ -30,6 +30,8 @@ def chosen(messages):
     ('请正式提交质量事件E的草稿','prepare_quality_event_submission',True),
     ('提交事件E','prepare_quality_event_submission',True),
     ('查询事件草稿正式提交条件，不要提交','get_quality_event_update_context',False),
+    ('请给事件E挂接检查表','prepare_quality_event_checklist_assignment',True),
+    ('删除质量事件E的Pending草稿','prepare_quality_event_draft_deletion',True),
 ])
 def test_approval_language_routes_to_expected_handler(question,expected,write):
     names=chosen([dict(role='user',content=question)])

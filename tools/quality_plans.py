@@ -253,6 +253,9 @@ async def build(kind,args,marker,execution_binding=None):
     if kind in ('event_open','event_reassign','event_create'):
         from tools.quality_event_lifecycle import operation,build_create
         return await build_create(args,marker) if kind=='event_create' else await operation(args,marker,kind)
+    if kind in ('event_checklist_assignment','event_delete'):
+        from tools.quality_event_actions import build
+        return await build(kind,args,marker,execution_binding=execution_binding)
     if kind=='event_close':
         from tools.quality_event_close_plan import build_close
         return await build_close(args,marker)
@@ -425,6 +428,11 @@ def transport(snapshot):
             validate_transport(snapshot)
         if snapshot.get('service') in ('OpenQualityObject','ChangeOwner','CreateEvent') and snapshot.get('kind') not in ('event_open','event_reassign','event_create'):
             raise ValueError('生命周期服务与计划类型不符。')
+        if snapshot.get('kind') in ('event_checklist_assignment','event_delete'):
+            from tools.quality_event_actions import validate_transport
+            validate_transport(snapshot)
+        elif snapshot.get('service') in ('AssignChecklistToEvent','DeleteQualityObject'):
+            raise ValueError('事件操作服务与计划类型不符。')
         if snapshot.get('kind')=='event_close':
             from tools.quality_event_close_plan import validate_transport
             validate_transport(snapshot)
@@ -462,7 +470,7 @@ def transport(snapshot):
         if snapshot.get('kind')=='quantity_loss' and snapshot.get('service')!='ChangeQty':
             raise ValueError('数量损失计划必须使用ChangeQty。')
         if snapshot.get('service') not in ('NCRCreate','NCRUpdate','NCRClose','NCRCloseQuality','NCREscalate','CreateCAPA','UpdateCAPA','CloseQualityObject',
-                'CollectSamplingData','CreateProductionEvent','CreateSamplingLot','CollectLotSamplingData','ExecuteSamplingLot','UpdateSamplingLot','CurrentSamplingStatusUpdate','ChangeQty','AddSPCAnnotation','RecordSPCViolation','TriageQualityObject','UpdateEvent','OpenQualityObject','ChangeOwner','CreateEvent','RouteApprovalSheet','CancelApprovalSheet','SignApproval','AssignApprovalSheet','DelegateTask','DelegateTasks','UpdateEventData','UpdateEventLogs'):
+                'CollectSamplingData','CreateProductionEvent','CreateSamplingLot','CollectLotSamplingData','ExecuteSamplingLot','UpdateSamplingLot','CurrentSamplingStatusUpdate','ChangeQty','AddSPCAnnotation','RecordSPCViolation','TriageQualityObject','UpdateEvent','OpenQualityObject','ChangeOwner','CreateEvent','RouteApprovalSheet','CancelApprovalSheet','SignApproval','AssignApprovalSheet','AssignChecklistToEvent','DeleteQualityObject','DelegateTask','DelegateTasks','UpdateEventData','UpdateEventLogs'):
             raise ValueError('质量服务不在执行白名单。')
         if snapshot.get('service')=='UpdateEvent':
             if snapshot.get('kind')=='event_submit':
@@ -621,7 +629,7 @@ async def execute_quality_transaction(plan_id:str,plan_digest:str)->str:
             except Exception:
                 return encode({'submitted':None,'state':'unknown','verified_success':False,'retry_allowed':False,
                     'error':'事件正式提交过程异常，无法确认提交阶段；请查询原计划与最终事务，不得自动重试。'})
-        if snapshot['kind'] in ('quality_approval_delegation','quality_approval_delegation_batch','event_draft_update','event_data_update','event_log_append') or snapshot['kind']=='quality_approval_decision' and snapshot['preview'].get('signature_actor_policy')=='delegated':
+        if snapshot['kind'] in ('quality_approval_delegation','quality_approval_delegation_batch','event_draft_update','event_data_update','event_log_append','event_checklist_assignment','event_delete') or snapshot['kind']=='quality_approval_decision' and snapshot['preview'].get('signature_actor_policy')=='delegated':
             from core.signature_channel import verified_channel
             if not snapshot.get('quality_signature'):
                 try:
@@ -658,7 +666,7 @@ async def _execute_quality_transaction(plan_id,plan_digest,credential=None,signa
             snap=checked(row,plan_digest)
             if row[2]!='ready' or time.time()-row[3]>3600:raise ValueError('质量计划已使用或过期。')
             marker=snap.get('marker') or snap['body'].get('comments')
-            role_approval=(snap['kind'] in ('quality_approval_delegation','quality_approval_delegation_batch','event_draft_update','event_data_update','event_log_append') or snap['kind']=='quality_approval_decision' and snap['preview'].get('signature_actor_policy') in ('role','delegated'))
+            role_approval=(snap['kind'] in ('quality_approval_delegation','quality_approval_delegation_batch','event_draft_update','event_data_update','event_log_append','event_checklist_assignment','event_delete') or snap['kind']=='quality_approval_decision' and snap['preview'].get('signature_actor_policy') in ('role','delegated'))
             signed_approval=bool(snap.get('quality_signature'))
             protected_approval=role_approval or signed_approval
             if signed_approval!=(credential is not None):raise ValueError('质量签名输入与计划要求不符，未提交。')
@@ -772,6 +780,9 @@ async def inspect_quality_transaction(plan_id:str,plan_digest:str)->str:
             if snap['kind'] in ('event_create','event_open','event_reassign'):
                 from tools.quality_event_lifecycle import inspect
                 return encode(await inspect(snap,json.loads(row[4]) if row[4] else None))
+            if snap['kind'] in ('event_checklist_assignment','event_delete'):
+                from tools.quality_event_actions import inspect
+                return encode(await inspect(snap))
             if snap['kind']=='event_close':
                 from tools.quality_event_close_plan import inspect_snapshot
                 return encode(await inspect_snapshot(snap))

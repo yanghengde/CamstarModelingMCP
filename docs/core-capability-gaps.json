@@ -1,8 +1,8 @@
 {
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
-  "reviewed_registry_tool_count": 392,
-  "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G16", "G18", "G20"],
+  "reviewed_registry_tool_count": 394,
+  "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G15", "G16", "G18", "G20"],
   "modeling_overview": [
     {
       "title": "工艺与作业指导",
@@ -441,23 +441,28 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "已有受限创建、Pending资料补齐/正式提交、文字/标准扩展资料修改、开启、分派和条件关闭。",
-      "missing": "既有草稿分类修改无核实写入路径；任意自定义EventData、复杂检查表/明细和通用对象生命周期尚未完整开放。",
+      "current": "支持受限创建、Pending资料补齐/正式提交、逻辑删除、开启、分派和条件关闭。新增指定模板版本的检查表首次挂接、已保存检查表的关闭核验，以及标准EventData召回编号和RMA编号维护。",
+      "missing": "既有草稿分类修改缺持久写入路径。任意自定义EventData缺现场类型和映射。UpdateEventChecklist尚未公开嵌套执行字段，复杂检查表响应、事件明细及其他对象生命周期仍待接入。新增事务待现场验收。",
       "contracts": [
         "Shopfloor/UpdateEvent",
         "Shopfloor/UpdateEventData",
         "Shopfloor/UpdateEventChecklist",
         "Shopfloor/UpdateEventDetails",
         "Shopfloor/OpenQualityObject",
-        "Shopfloor/CloseQualityObject"
+        "Shopfloor/CloseQualityObject",
+        "Shopfloor/AssignChecklistToEvent",
+        "Shopfloor/DeleteQualityObject"
       ],
       "code": [
         "tools/quality_event_drafts.py",
         "tools/quality_event_data.py",
         "tools/quality_event_update.py",
-        "tools/quality_event_closure.py"
+        "tools/quality_event_closure.py",
+        "tools/quality_event_actions.py",
+        "tools/quality_event_checklist.py",
+        "tools/quality_event_close_plan.py"
       ],
-      "next_step": "分类字段须核实独立原生写入；复杂类型逐个建适配与状态验收。"
+      "next_step": "验证现场新挂接、已保存检查表关闭及Pending逻辑删除的原生历史。核实分类持久映射、检查表执行字段及实际自定义类型。"
     },
     {
       "id": "G16",
@@ -1542,6 +1547,351 @@
     }
   },
   "contracts": {
+    "Shopfloor/AssignChecklistToEvent": {
+      "source_path": "/swagger/AssignChecklistToEvent/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "4f4ae4aa461b1a56e55ed27d1679314000fe4a4e1dda382d82beb3f43f8b6192",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/AssignChecklistToEvent",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEvent"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/AssignChecklistToEvent/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEventShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/AssignChecklistToEvent({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEventAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/AssignChecklistToEvent/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEventAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/AssignChecklistToEvent/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEventAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/AssignChecklistToEvent/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEvent"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/AssignChecklistToEvent({key})",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEvent"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/AssignChecklistToEvent/{key}",
+          "body_refs": [
+            "#/components/schemas/AssignChecklistToEvent"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "AssignChecklistToEvent": {
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "availableActions",
+            "calledByTransactionTask",
+            "checklistTemplate",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "ignoreProcessModel",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "labelSummaries",
+            "liveRelayInfo",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "organization",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "qualityESigDetail",
+            "qualityObject",
+            "qualityObjectDetail",
+            "remainingProcessTime",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "strSplitResult",
+            "taskContainer",
+            "taskTime",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "required": [],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "availableActions",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "labelSummaries",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        }
+      }
+    },
+    "Shopfloor/DeleteQualityObject": {
+      "source_path": "/swagger/DeleteQualityObject/swagger.json",
+      "http_status": 200,
+      "listed_in_catalog": true,
+      "sha256": "1a5ae44817807e33338df535d585a4ac08e488f1946c771e985393d246365652",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/DeleteQualityObject",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObject"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/DeleteQualityObject/PerformEvent",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObjectShopfloorPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/DeleteQualityObject({key})/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObjectAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/DeleteQualityObject/{key}/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObjectAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/DeleteQualityObject/AdvancedPerformEvent",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObjectAdvancedPerformEventModel"
+          ]
+        },
+        {
+          "method": "POST",
+          "path": "/api/DeleteQualityObject/RequestSelectionValues",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObject"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/DeleteQualityObject({key})",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObject"
+          ]
+        },
+        {
+          "method": "PUT",
+          "path": "/api/DeleteQualityObject/{key}",
+          "body_refs": [
+            "#/components/schemas/DeleteQualityObject"
+          ]
+        }
+      ],
+      "request_schemas": {
+        "DeleteQualityObject": {
+          "fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "actionSource",
+            "additionalESigReqs",
+            "alertMsgList",
+            "alertMsgListDelimiter",
+            "availableActions",
+            "calledByTransactionTask",
+            "comments",
+            "completionMsg",
+            "computationDetail",
+            "currentDay",
+            "currentMonth",
+            "currentWeekOfYear",
+            "currentYear",
+            "dataCollectionDef",
+            "dispatchItem",
+            "dispatchRule",
+            "displayName",
+            "eSigDetails",
+            "eSigRequirement",
+            "effectivityDate",
+            "emailGroup",
+            "employee",
+            "enableRPT",
+            "enforceDispatch",
+            "factory",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "ignoreProcessModel",
+            "instanceID",
+            "isExternalAppTxnExecution",
+            "isRemoteService",
+            "labelSummaries",
+            "liveRelayInfo",
+            "mfgCalendar",
+            "mfgOrder",
+            "mfgProcessOverrides",
+            "organization",
+            "parametricData",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "password",
+            "printLabels",
+            "printQueue",
+            "printingResult",
+            "processActiveMfgOrder",
+            "processEProcedures",
+            "processESignatures",
+            "processMaintMgmt",
+            "processMasterRecipe",
+            "processNCRs",
+            "processResourceStatusModel",
+            "processTrainingReqs",
+            "qualityESigDetail",
+            "qualityObject",
+            "qualityObjectDetail",
+            "remainingProcessTime",
+            "sampleQty",
+            "samplingPlan",
+            "samplingPlanDetails",
+            "serverName",
+            "smartBarcode",
+            "smartScanParseError",
+            "smartScanParseResults",
+            "smartScanRule",
+            "specFilter",
+            "ss_SPCRecipe",
+            "strSplitResult",
+            "taskContainer",
+            "taskTime",
+            "trainingRequirements",
+            "txnDate",
+            "txnDateGMT",
+            "txnParentServiceName",
+            "txnServiceSequence",
+            "useDispatch",
+            "user",
+            "webPart",
+            "wipMsgMgr"
+          ],
+          "required": [],
+          "read_only_fields": [
+            "aceMessage",
+            "aceStatus",
+            "actionDetails",
+            "availableActions",
+            "displayName",
+            "enforceDispatch",
+            "hasDPCollection",
+            "hasDataCollection",
+            "hasUserDataCollection",
+            "instanceID",
+            "labelSummaries",
+            "parametricDataControl",
+            "parametricDataDefType",
+            "processESignatures",
+            "processMaintMgmt",
+            "trainingRequirements",
+            "useDispatch"
+          ]
+        }
+      }
+    },
     "Modeling/DelegationTaskMaint": {
       "source_path": "/swagger/DelegationTaskMaint/swagger.json",
       "http_status": 200,

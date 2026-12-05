@@ -315,7 +315,7 @@ def test_native_maps_and_parent_apply_do_not_execute_unmapped_custom_detail_or_s
     model=json.loads(Path('docs/quality-fixtures/event-classification-native-maps.json').read_text(encoding='utf-8'))
     key=next(r['CDOMapID'] for r in model['maps'] if r['Name']=='EventDataDetailsToEventData')
     fields={r['TargetField'] for r in model['fields'] if r['CDOMapID']==key}
-    assert fields==set(e.DATA_FIELDS) and {'ProblemDescription','DeviceLocation'}<=fields and 'CorrectiveActionComments' not in fields
+    assert fields==set(e.DATA_FIELDS) and {'ProblemDescription','DeviceLocation','RecallNumber','RMANumber'}<=fields and 'CorrectiveActionComments' not in fields
     super_flow=json.loads(Path('docs/quality-fixtures/event-custom-super-apply.json').read_text(encoding='utf-8'))
     assert [r['function'] for r in super_flow['calls']]==['callif','callif','callif']
     assert any('IsFieldDefined("ServiceDetail")'==p['value'] for r in super_flow['calls'] for p in r['parameters'])
@@ -327,7 +327,8 @@ def test_registered_mcp_typed_patch_and_single_system_confirmation(env):
         async with Client(mcp) as client:
             tools={r.name:r for r in await client.list_tools()};schema=tools['prepare_quality_event_data_update'].input_schema
             assert schema['additionalProperties'] is False and schema['properties']['changes']['additionalProperties'] is False
-            assert set(schema['properties']['changes']['properties'])=={'problem_description','device_location','date_received','report_date'}
+            assert set(schema['properties']['changes']['properties'])=={
+                'problem_description','device_location','date_received','report_date','recall_number','rma_number'}
             reply=await client.call_tool('prepare_quality_event_data_update',dict(event_name='E',organization_name='Org',changes=dict(device_location='B'),comments='Reviewed extension'))
             ready=json.loads(reply.content[0].text);assert ready.get('state')=='ready',ready
             calls=[dict(function=dict(name='execute_quality_transaction',arguments=json.dumps({k:ready[k] for k in ('plan_id','plan_digest')})))]

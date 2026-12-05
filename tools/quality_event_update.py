@@ -55,7 +55,7 @@ async def event_record(name='',instance_id=None):
     return result
 
 
-async def context(args,signature_txn_type=SERVICE_TYPE):
+async def context(args,signature_txn_type=SERVICE_TYPE,*,allow_saved_checklist=False):
     from tools import quality_approval_authorization as authorization
     authorization.role_opt_in(args)
     q.text(args['event_name'],'事件名称');q.text(args['organization_name'],'组织名称')
@@ -66,8 +66,9 @@ async def context(args,signature_txn_type=SERVICE_TYPE):
     if (not row or row['CDOTypeId']!=t.EVENT_TYPE or row['Status'] not in ((1,8) if revision else (1,)) or row['ChangeCount']<0
             or row['Category']<1 or row['IsFrozen'] or not row['IsSubmitted']):
         raise ValueError('文字更新仅支持已提交Active、未冻结的基础Event，不重开/关闭或提交草稿。')
-    if (any(row[k] not in (None,'') for k in ('ProcessModelId','OrigProcessModelTemplateId','ChecklistId','CloseDateGMT','EventDataId'))
-            or row['ChecklistSaved']):
+    has_checklist=bool(row['ChecklistId'] or row['ChecklistSaved'])
+    if (any(row[k] not in (None,'') for k in ('ProcessModelId','OrigProcessModelTemplateId','CloseDateGMT','EventDataId'))
+            or has_checklist and not (allow_saved_checklist and row['ChecklistId'] and row['ChecklistSaved'])):
         raise ValueError('事件已有流程、检查表、自定义事件数据或关闭信息，受限文字更新不覆盖这些内容。')
     for field in ('OwnerId','RoleId','PriorityLevelId','ReporterId'):iid(row[field],field)
     approval_revision=None

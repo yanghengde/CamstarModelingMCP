@@ -20,11 +20,12 @@ Modeling 586 个分组、Shopfloor 249 个分组、Query 61 个分组；针对�
 
 ## 最近复核
 
-验证实例注册了 392 个 MCP 工具。现场验收状态见缺口总表。
+验证实例注册了 394 个 MCP 工具。现场验收状态见缺口总表。
 
 - **G04 完整物料投料模式**。模式1全量退料后可补投。模式1–4支持来源与替代料组合，模式5支持替代料与部分量或首次完整双单位组合。
 - **G05 退料、替换与分配物料**。按原凭证准备模式1–5单单位退料与替换，支持追踪来源及已投替代料。ComponentDistribute 支持首次完整需求的一源2–8目标计划、单次提交和逐目标历史核实。
 - **G13 日期委托与连续转委托**。支持按员工查询原生日期委托、单条转派、受限连续转委托及签批、同组织多对象批量转派和委托原因配置维护。
+- **G15 质量事件完整维护与通用生命周期**。支持受限创建、Pending资料补齐/正式提交、逻辑删除、开启、分派和条件关闭。新增指定模板版本的检查表首次挂接、已保存检查表的关闭核验，以及标准EventData召回编号和RMA编号维护。
 - **G16 文档集维护与现场附件**。支持Spec文档关联、下载、文档建模及文件上传。容器可查询当前有效附件及历史，准备挂接或移除既有的固定版本文档。
 - **G18 生产计时器**。支持过程计时建模、容器当前计时查询、指定Spec计时器的StopTimer及唯一明确运行任务计时器的PauseTaskTimer计划。
 - **G20 单位及全局基础资料的扩展维护**。UOM已有列表、详情、新建、修改、按身份删除和按明确方向查询原生换算配置。
@@ -64,7 +65,7 @@ Modeling 586 个分组、Shopfloor 249 个分组、Query 61 个分组；针对�
 | G12 | 现场SPC引擎及自动处置 | 部分支持 | P1 | 保留本地分析与原始采集历史。新增图类型、规则和查询详情，接入原生只读参数解析及注释签名回显诊断。 | 现场连接表为空，原生引擎、编译规则及生效控制限仍待验证。注释的两项签名要求仍缺回显，自动处置、派生或区内结果仍未开放。 |
 | G13 | 日期委托与连续转委托 | 部分支持 | P2 | 支持按员工查询原生日期委托、单条转派、受限连续转委托及签批、同组织多对象批量转派和委托原因配置维护。 | 日期委托创建、调整时间和撤销仍待核实维护事件与应用范围。即时转派新路径及原因维护待现场写入验收。 |
 | G14 | 通用多签与协签 | 执行门禁关闭 | P1 | 已有单人质量签名页面及严格条件审批；NCR通用多签有条件接入代码。 | 保存的标准REST契约尚缺已验证的ESigPasswordCapture/原生认证映射，通用NCR多签执行门禁关闭。 |
-| G15 | 质量事件完整维护与通用生命周期 | 部分支持 | P1 | 已有受限创建、Pending资料补齐/正式提交、文字/标准扩展资料修改、开启、分派和条件关闭。 | 既有草稿分类修改无核实写入路径；任意自定义EventData、复杂检查表/明细和通用对象生命周期尚未完整开放。 |
+| G15 | 质量事件完整维护与通用生命周期 | 部分支持 | P1 | 支持受限创建、Pending资料补齐/正式提交、逻辑删除、开启、分派和条件关闭。新增指定模板版本的检查表首次挂接、已保存检查表的关闭核验，以及标准EventData召回编号和RMA编号维护。 | 既有草稿分类修改缺持久写入路径。任意自定义EventData缺现场类型和映射。UpdateEventChecklist尚未公开嵌套执行字段，复杂检查表响应、事件明细及其他对象生命周期仍待接入。新增事务待现场验收。 |
 | G16 | 文档集维护与现场附件 | 部分支持 | P2 | 支持Spec文档关联、下载、文档建模及文件上传。容器可查询当前有效附件及历史，准备挂接或移除既有的固定版本文档。 | 挂接和移除待非空现场写入验收。当前限明确容器和固定版本的文档。上传仍受已知MES上传目录缺失影响。 |
 | G17 | 标签打印与补打 | 受限封装，现场写入待验收 | P2 | 可按固定版本标签与指定队列准备打印，按原打印历史准备补打，并核对MES原生记录。 | 现场写入与打印机实际出纸待验收。 |
 | G18 | 生产计时器 | 部分支持 | P2 | 支持过程计时建模、容器当前计时查询、指定Spec计时器的StopTimer及唯一明确运行任务计时器的PauseTaskTimer计划。 | 现场未找到运行中的计时样本，停止及暂停待写入验收。并行任务计时、签名或培训要求的暂停场景仍受限。 |
@@ -185,11 +186,11 @@ Swagger分组：`Shopfloor/SignatureApproval`、`Shopfloor/SignApproval`、`Mode
 
 ### G15 质量事件完整维护与通用生命周期
 
-Swagger分组：`Shopfloor/UpdateEvent`、`Shopfloor/UpdateEventData`、`Shopfloor/UpdateEventChecklist`、`Shopfloor/UpdateEventDetails`、`Shopfloor/OpenQualityObject`、`Shopfloor/CloseQualityObject`。
+Swagger分组：`Shopfloor/UpdateEvent`、`Shopfloor/UpdateEventData`、`Shopfloor/UpdateEventChecklist`、`Shopfloor/UpdateEventDetails`、`Shopfloor/OpenQualityObject`、`Shopfloor/CloseQualityObject`、`Shopfloor/AssignChecklistToEvent`、`Shopfloor/DeleteQualityObject`。
 
-代码依据：[quality_event_drafts.py](../tools/quality_event_drafts.py)、[quality_event_data.py](../tools/quality_event_data.py)、[quality_event_update.py](../tools/quality_event_update.py)、[quality_event_closure.py](../tools/quality_event_closure.py)。
+代码依据：[quality_event_actions.py](../tools/quality_event_actions.py)、[quality_event_drafts.py](../tools/quality_event_drafts.py)、[quality_event_data.py](../tools/quality_event_data.py)、[quality_event_update.py](../tools/quality_event_update.py)、[quality_event_closure.py](../tools/quality_event_closure.py)。
 
-下一步：分类字段须核实独立原生写入；复杂类型逐个建适配与状态验收。
+验证现场新挂接、已保存检查表关闭及Pending逻辑删除的原生历史。核实分类持久映射、检查表执行字段及实际自定义类型。
 
 ### G16 文档集维护与现场附件
 

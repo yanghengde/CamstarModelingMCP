@@ -1,5 +1,15 @@
 # 事件检查表诊断与保存接入工作单
 
+## 2026-12-05 扩展
+
+- `prepare_quality_event_checklist_assignment` 可为已提交、已分流的独立 Category 1 Active 事件首次挂接指定版本的检查表模板。系统核对原事件、模板 ID 和版本、条目快照及当前员工。确认后单次提交 `AssignChecklistToEvent`，检查时读取原事件挂接的检查表。
+- `prepare_quality_event_closure(allow_completed_checklist=true)` 可为已有已保存检查表的独立事件准备关闭。系统核对原检查表、必填响应及评论，在执行前重读快照。原生 `CloseQualityObject` 会加载检查表的已有响应并调用其提交校验。
+- `prepare_quality_event_draft_deletion` 可按原事件 ID 准备独立 Pending 草稿的逻辑删除。标准 `DeleteQualityObject` 将状态置为 Deleted，当前入口要求无交叉引用、无附件和无复杂资料。
+
+新增写入待现场验收。现场 `UpdateEventChecklist` 仍未公开内嵌 `executeChecklist` 字段，已有检查表的响应、评论和复杂明细写入仍待接入。
+
+## 原始诊断交付
+
 2026-11-04。本轮在已有 `get_quality_event_closure_context` 增加可选 `include_checklist_details=true`，质量工具数量保持79。默认调用沿用原依赖。
 
 ## 已交付的诊断

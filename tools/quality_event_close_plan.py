@@ -4,6 +4,7 @@ import json
 import re
 from tools import mcp,quality as q,quality_plans as p,quality_event_triage as t,quality_event_update as u,quality_inspection as i
 from tools.quality_definitions import resources
+from tools import quality_event_checklist as checklist
 from tools.modeling_details import raw_json
 from core.http_client import request
 from config import CAMSTAR_SHOPFLOOR_BASE_URL
@@ -22,10 +23,13 @@ async def source(args):
         from tools.quality_event_lifecycle import source as complex_source
         return await complex_source(args,SERVICE_TYPE,1,True)
     await u.schema_check(SCHEMA)
-    before=await u.context(args,signature_txn_type=SERVICE_TYPE)
+    allow_checklist=args.get('allow_completed_checklist',False)
+    before=await u.context(args,signature_txn_type=SERVICE_TYPE,allow_saved_checklist=allow_checklist)
     row=before['event']
     if not row['TriageComplete'] or row['IsCARRequiredToClose'] or before['linked_ncrs']:
         raise ValueError('受限事件关闭要求已分流、无CAR要求且无关联NCR；不处理NCR联动或清除CAR策略。')
+    if allow_checklist:
+        before['completed_checklist']=await checklist.completed_for_close(row)
     return before
 
 async def contract():
@@ -88,6 +92,9 @@ async def build_close(args,marker):
     q.text(args['quality_resolution_code_name'],'质量解决代码')
     if type(args.get('allow_complex_context',False)) is not bool:raise ValueError('复杂上下文选项须为布尔。')
     if type(args.get('allow_native_ncr_closure',False)) is not bool:raise ValueError('原生NCR联动选项须为布尔。')
+    if type(args.get('allow_completed_checklist',False)) is not bool:raise ValueError('检查表选项须为布尔。')
+    if args.get('allow_completed_checklist') and args.get('allow_complex_context'):
+        raise ValueError('已完成检查表暂限独立事件关闭。')
     if args.get('allow_native_ncr_closure') and not args.get('allow_complex_context'):raise ValueError('NCR联动必须同时明确allow_complex_context=true。')
     before=await source(args);schema_digest=await contract()
     code=await t.asset('quality_resolution',name=args['quality_resolution_code_name'])
@@ -114,10 +121,15 @@ async def build_close(args,marker):
         preview['native_ncr_closure']=child
         preview['complex_closure_note']='仅一次父CloseQualityObject，原生内部执行NCRCloseQuality；处置记录覆盖量不证明处置已执行，最终状态/父子历史须人工核实。'
     row=before['event']
+    writes=['runtime:quality-event:id:'+row['EventId']]
+    if before.get('completed_checklist'):
+        check=before['completed_checklist']
+        writes.append('runtime:checklist:id:'+check['checklist']['ChecklistId'])
+        preview['checklist']=checklist.assessment(check)
     return dict(kind='event_close',action='close',service=SERVICE,name=row['EventName'],target_id=row['EventId'],
         scope_key='quality-event:id:'+row['EventId'],before=before,resolution=code,resolution_action=action,
         body=body,preview=preview,arguments=args,marker=marker,environment=p.environment(),
-        resource_reads=sorted(reads),resource_writes=['runtime:quality-event:id:'+row['EventId']]
+        resource_reads=sorted(reads),resource_writes=writes
             +['runtime:container:id:'+r['ContainerId'] for r in before['linked_ncrs']]
             +['runtime:quality-event:id:'+r['Id'] for r in before.get('car_targets',[])])
 
@@ -127,6 +139,14 @@ def validate_transport(snap):
         or snap.get('target_id')!=snap['before']['event']['EventId'] or snap.get('name')!=snap['before']['event']['EventName']):
         raise ValueError('事件关闭类型、服务或原对象不符。')
     if type(snap.get('resolution_action')) is not int or snap['resolution_action']<1:raise ValueError('处置原码不符。')
+    before=snap['before']
+    row=before['event']
+    if before.get('completed_checklist'):
+        evidence=before['completed_checklist']
+        if (snap['arguments'].get('allow_completed_checklist') is not True or not row['ChecklistSaved']
+                or evidence['checklist']['ChecklistId']!=row['ChecklistId']
+                or evidence['checklist']['ParentId']!=row['EventId']):
+            raise ValueError('关闭计划未绑定原事件的已保存检查表。')
     expected=body_for(snap['arguments'],snap['before'],snap['resolution'],snap['resolution_action'],snap['marker'])
     if type(snap['body'].get('resolutionAction')) is not int or snap['body']!=expected:raise ValueError('关闭请求包含未允许字段或目标/处置/说明变化。')
 
@@ -143,19 +163,31 @@ async def inspect_snapshot(snap):
         child_evidence=dict(original_ncr_id=original,current_original_ncr=report,
             still_points_to_original_event=bool(report and report.get('EscalatedEventId')==snap['target_id']),
             current_original_container=await container_state(child['container']['ContainerId']),verified_child_success=False)
-    return dict(original_event_id=snap['target_id'],current_event=current,bounded_quality_history=history,native_ncr_closure_evidence=child_evidence,
+    result=dict(original_event_id=snap['target_id'],current_event=current,bounded_quality_history=history,native_ncr_closure_evidence=child_evidence,
         verified_success=False,state_changed=False,retry_allowed=False,request_correlation_verified=False,
         note='当前Closed状态或HTTP200不是本次关闭证明，仅原ID证据，不追随同名替代对象、不重试或自动解锁。')
+    if previous:=snap['before'].get('completed_checklist'):
+        check_id=previous['checklist']['ChecklistId']
+        current_checklist=None
+        if current and current['ChecklistId']==check_id:
+            current_checklist=await checklist.snapshot(current)
+        result['checklist_evidence']=dict(original_checklist_id=check_id,current=current_checklist)
+    return result
 
 @mcp.tool
 async def prepare_quality_event_closure(event_name:str,organization_name:str,quality_resolution_code_name:str,
-        close_description:str,event_instance_id:str|None=None,comments:str='',allow_complex_context:bool=False,allow_native_ncr_closure:bool=False)->str:
+        close_description:str,event_instance_id:str|None=None,comments:str='',allow_complex_context:bool=False,
+        allow_native_ncr_closure:bool=False,allow_completed_checklist:bool=False)->str:
     """准备基础Event原生CloseQualityObject关闭计划，不写MES。明确事件/组织/质量解决代码及非空关闭说明。
     限已提交Active已分流、当前账号为责任人且有角色/Resolve动作；无CAR要求、流程/检查表/审批/签名、自定义EventData、法规报告或关联NCR。
     核实当前契约及原生Close处置候选，execute=false完整回显后独立重读；不执行NCR联动、不改归属或绕过流程。不用于CAPA/草稿或复杂流程。
     显式allow_complex_context可核实CAR/CAPA关联、流程快照、关联NCR及Approved40审批；保持原策略，原生最终校验流程完成，不主动关闭关联NCR。仍拒绝事件数据/检查表/待审批或签名。
     显式allow_native_ncr_closure=true且allow_complex_context=true支持类别3的标准EventData8085制造NCR联动；唯一Open原NCR/原容器、同名父子解决代码、全部同容器批处置覆盖及子签名要求须核实。只发送父关闭请求，不补发NCRCloseQuality。
+    独立事件可显式allow_completed_checklist=true，核验已保存原检查表及其必填响应和评论，由原生关闭事务最终验证。
     execute_quality_transaction系统确认单次提交，unknown保留原事件及依赖占用；inspect只给原ID证据，最终证据人工review，不重试或自动解锁。
     """
-    return await p.prepare('event_close',dict(event_name=event_name,organization_name=organization_name,
-        quality_resolution_code_name=quality_resolution_code_name,close_description=close_description,event_instance_id=event_instance_id,comments=comments,allow_complex_context=allow_complex_context,allow_native_ncr_closure=allow_native_ncr_closure))
+    args=dict(event_name=event_name,organization_name=organization_name,
+        quality_resolution_code_name=quality_resolution_code_name,close_description=close_description,event_instance_id=event_instance_id,comments=comments,allow_complex_context=allow_complex_context,allow_native_ncr_closure=allow_native_ncr_closure)
+    if allow_completed_checklist is not False:
+        args['allow_completed_checklist']=allow_completed_checklist
+    return await p.prepare('event_close',args)
