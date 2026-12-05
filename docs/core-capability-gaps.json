@@ -362,8 +362,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "已有配置诊断、MES原始历史及本地i_mr/xbar_r和p/np/c/u计数图。四笔隔离采集到本地判异已现场核实；新版本受限登记有完整历史结案代码，真实注释准备被缺少签名回显拦截。",
-      "missing": "当前有隔离注释测试图和非空采集历史，但原生引擎/图类型/规则/查询/连接/生效控制限仍未接通。AddSPCAnnotation省略ESigRequirement和AdditionalESigReqs，不能当无签名要求；正式登记、派生/区内结果和自动处置仍待契约及验收。",
+      "current": "支持原始采集历史、本地I-MR/Xbar-R及p/np/c/u图。现场SPC可读取图类型、规则成员、查询及连接配置状态，并通过原生查询解析参数，区分存储与解析后的数值控制限候选。注释支持独立签名回显诊断。",
+      "missing": "现场连接表为空，原生引擎、编译规则和实际生效控制限未验收。注释首次读取及展开均省略两项签名要求，正式提交仍被门禁拦截。自动处置、派生或区内结果仍未开放。",
       "contracts": [
         "Shopfloor/InlineSPCTxn",
         "Shopfloor/SPCTxn",
@@ -377,6 +377,7 @@
         "tools/quality_spc_attributes.py",
         "tools/quality_spc_evidence.py",
         "tools/quality_spc_history.py",
+        "tools/quality_spc_config.py",
         "tools/quality_spc_violations.py",
         "tools/quality_spc_annotations.py"
       ],

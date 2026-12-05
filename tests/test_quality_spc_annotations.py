@@ -100,6 +100,23 @@ def test_context_proves_original_source_and_group_and_reads_all_chart_history(en
     a.request.assert_not_awaited();env['client'].request.assert_not_awaited();assert not p.PLAN_DB.exists()
 
 
+def test_signature_diagnostics_preserve_missing_fields_and_never_create_a_plan(env):
+    def missing_echo(data):
+        data.pop('ESigRequirement')
+        data.pop('AdditionalESigReqs')
+        data['ProcessESignatures']='true'
+    env['preview_hook']=missing_echo
+    out=result(a.get_spc_annotation_context('C',POINT,'Diameter chart',diagnose_signature_echo=True))
+    assert out['complete'] and out['signature_echo']['validation_enabled']
+    assert out['signature_echo']['signature_fields']=={'ESigRequirement':'omitted','AdditionalESigReqs':'omitted'}
+    assert not out['signature_echo']['explicit_empty_requirements']
+    assert not out['signature_echo']['execution_plan_created']
+    assert a.request.call_args.kwargs['params']['$expand']=='ESigRequirement,AdditionalESigReqs'
+    assert 'error' in prepare()
+    env['client'].request.assert_not_awaited()
+    assert not p.PLAN_DB.exists()
+
+
 def test_preparation_exact_native_body_and_no_mes_write(env):
     ready=prepare();assert ready['state']=='ready' and ready['static_and_echo_verified']
     body=ready['request_preview']['body']

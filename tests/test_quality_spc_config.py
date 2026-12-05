@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import re
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -120,3 +121,87 @@ def test_readiness_tool_exposes_graph_without_opening_execution(env, monkeypatch
     assert out['complete'] and out['chart_configuration']['state'] == 'observed'
     assert out['checks']['SPCConnection']['state'] == 'present'
     assert not out['ready_for_native_execution'] and not out['release_authorized']
+
+
+def test_native_runtime_parameters_masks_unrelated_values_and_limits_are_only_candidates(env, monkeypatch):
+    state, _ = env
+    chart = state['SPCChartDef'][0]
+    answer = {'data':{'SPCChartDef':{'Name':chart['SPCChartDefName'],'InstanceId':CHART},
+                      'DynamicParamsString':['LCL=1.5','CL=2','UCL=3','Other=secret-value'],
+                      'SPCChartQueryParamsString':['Hidden=secret-value']}}
+    transport = AsyncMock(side_effect=lambda *a, **kw: json.dumps(answer))
+    monkeypatch.setattr(config,'request',transport)
+    monkeypatch.setattr(history,'model_presence',AsyncMock(return_value={'state':'present'}))
+    result = json.loads(asyncio.run(history.get_spc_native_readiness(
+        spc_chart_instance_id=CHART, resolve_runtime_parameters=True)))
+    assert result['complete'],result
+    assert 'secret-value' not in json.dumps(result)
+    native = result['runtime_parameters']
+    assert not result['native_control_limits_verified'] and not native['engine_executed']
+    assert native['resolved_control_parameter_candidates']=={
+        'values':{'lcl':'1.5','center':'2','ucl':'3'},'ordered_triplet':True,'effective_control_limits_verified':False}
+    assert transport.call_args.args == ('POST','/api/ProcessSPCChartDynamicParams')
+    assert transport.call_args.kwargs['params']['execute']=='false'
+    answer['data']['DynamicParamsString'].append('lcl=2')
+    duplicate = json.loads(asyncio.run(history.get_spc_native_readiness(
+        spc_chart_instance_id=CHART, resolve_runtime_parameters=True)))
+    assert not duplicate['complete'] and 'runtime_parameters' not in duplicate
+
+
+def test_configuration_details_bind_names_rules_and_control_parameters_to_chart_version(env, monkeypatch):
+    graph=readiness()
+    key_for_control=graph['members']['chart_parameters'][0]['id']
+    responses={
+        'SPCChartDef':[{'SPCChartDefId':CHART,'ChangeCount':'1','ChartType':'Native','ChartVariable':'Diameter',
+                        'IsNewSPC':'true','SPCChartDisplayOption':'2'}],
+        'A_SPCChart':[{'SPCChartId':TYPE,'SPCChartName':'Individuals','ChangeCount':'2'}],
+        'A_SPCRules':[{'SPCRulesId':RULE,'SPCRulesName':'Test rules','ChangeCount':'2'}],
+        'UserQuery':[{'UserQueryId':QUERY,'UserQueryName':'Scope','ChangeCount':'2'}],
+        'A_SPCConnection':[{'SPCConnectionId':CONNECTION,'SPCConnectionName':'Configured','ChangeCount':'2'}],
+        'SPCViolation':[{'SPCRuleViolationId':VIOLATION,'SPCRuleViolationName':'Single beyond limit',
+                        'ChangeCount':'3','IsFrozen':'false'}],
+        'SPCChartParams':[{'SPCChartParamsId':key_for_control,'ParamName':'UCL','ParamValue':'2',
+                           'IsDynamic':'false','IsFrozen':'false'}],
+    }
+    async def sql(query, maximum):
+        assert 'Username' not in query and 'Password' not in query and 'QueryText' not in query
+        return responses[re.search(r'\bFROM (\w+)',query).group(1)]
+    monkeypatch.setattr(config.q,'sql_rows',sql)
+    result=asyncio.run(config.descriptive_snapshot(graph))
+    assert result['dependency_names']['chart_type']=='Individuals'
+    assert result['rule_definitions'][0]['name']=='Single beyond limit'
+    assert result['stored_control_parameter_candidates']['values']=={'ucl':'2'}
+    responses['SPCViolation'][0]['ChangeCount']='4'
+    with pytest.raises(ValueError,match='变'):
+        asyncio.run(config.descriptive_snapshot(graph))
+
+
+def test_runtime_parameter_container_context_ignores_transient_view_id_but_checks_persistent_revision(env,monkeypatch):
+    from tools import container_lifecycle
+    container_id=key(90)
+    target={'name':'C','instanceId':container_id}
+    counter=0
+    states={'ContainerId':container_id,'ChangeCount':'2'}
+    async def identity(*args):
+        nonlocal counter
+        counter+=1
+        return target, {'InstanceID':key(100+counter),'Spec':{'InstanceId':key(95)}}
+    monkeypatch.setattr(history.q,'container_identity',identity)
+    monkeypatch.setattr(container_lifecycle,'persistent_state',AsyncMock(side_effect=lambda *_:dict(states)))
+    monkeypatch.setattr(history,'model_presence',AsyncMock(return_value={'state':'present'}))
+    answer={'SPCChartDef':{'Name':env[0]['SPCChartDef'][0]['SPCChartDefName'],'InstanceId':CHART},
+            'Container':{'Name':'C','InstanceId':container_id},'DynamicParamsString':[],'SPCChartQueryParamsString':[]}
+    drift=False
+    async def native(*args,**kwargs):
+        assert kwargs['body']['container']==target
+        if drift:
+            states['ChangeCount']='3'
+        return json.dumps(answer)
+    monkeypatch.setattr(config,'request',native)
+    async def diagnose():
+        return json.loads(await history.get_spc_native_readiness(spc_chart_instance_id=CHART,
+            resolve_runtime_parameters=True,container_name='C',container_instance_id=container_id))
+    assert asyncio.run(diagnose())['runtime_parameters']['scope']=='chart_and_container'
+    drift=True
+    changed=asyncio.run(diagnose())
+    assert not changed['complete'] and 'runtime_parameters' not in changed

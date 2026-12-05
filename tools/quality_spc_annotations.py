@@ -213,8 +213,11 @@ async def context(args, original=None):
     return {'source':source,'container':container,'configuration':cfg,'annotation_history':histories}
 
 
-async def preview(body, before):
+async def annotation_echo(body, before, *, signature_diagnostics=False):
     params = {'execute':'false','$select':'DataPoint,SPCChartDef,Annotation,Exclude,Comments,DataCollectionDef,ESigRequirement,AdditionalESigReqs'}
+    if signature_diagnostics:
+        params['$select']+=',ProcessESignatures'
+        params['$expand']='ESigRequirement,AdditionalESigReqs'
     raw = await request('POST','/api/AddSPCAnnotation',base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
                         body=body,params=params,response_formatter=raw_json)
     try: outer = json.loads(raw)
@@ -228,13 +231,18 @@ async def preview(body, before):
     if (q.identifier(dref) != definition['InstanceID'] or not isinstance(dref,dict)
             or dref.get('Name') != definition['Name'] or dref.get('Revision') != definition['Revision']):
         raise ValueError('MES根据原始点派生的采集定义版本不符。')
+    return params, data
+
+
+async def preview(body, before):
+    params,data=await annotation_echo(body,before)
     missing_signature_fields = [field for field in ('ESigRequirement', 'AdditionalESigReqs') if field not in data]
     if missing_signature_fields:
         raise ValueError('SPC注释预览缺少签名要求字段：'+','.join(missing_signature_fields)
                          +'；省略字段不能证明无签名要求，未生成执行计划。')
     if (data['ESigRequirement'] is not None or data['AdditionalESigReqs'] not in (None,[])):
         raise ValueError('SPC注释签名要求非空或未知，本受限入口不覆盖电子签名。')
-    return {'params':params,'verified_input_echo':body,'derived_definition':dref,
+    return {'params':params,'verified_input_echo':body,'derived_definition':data['DataCollectionDef'],
             'signature_requirement':None,'additional_signature_requirements':[],
             'dynamic_validation_verified':False,'annotation_written_verified':False,
             'note':'仅非执行输入回显，不证明权限、部署扩展或业务提交；不请求排除数据/冻结/通知/违例记录。'}
@@ -314,17 +322,39 @@ async def inspect_snapshot(snap):
 
 @mcp.tool
 async def get_spc_annotation_context(container_name: str, data_point_history_id: str, spc_chart_name: str,
-        container_instance_id: str | None = None, spc_chart_instance_id: str | None = None) -> str:
+        container_instance_id: str | None = None, spc_chart_instance_id: str | None = None,
+        diagnose_signature_echo: bool = False) -> str:
     """只读核对原始数值采集历史点的容器、父历史/事务链、固定采集定义版本、完整SPC组成员及该点所有图的最多100条注释历史。
     data_point_history_id须为真实DataPointHistoryDetail ID，不是定义点ID、本地观测编号或外部ID。
+    diagnose_signature_echo只调用原生非执行预览并报告签名字段是否省略、明确为空或非空，不生成计划。
     不计算SPC、不写入、不判断本次提交成功；字段缺失、冲销、分页或关联不符时失败，不取第一条猜测。
     """
     try:
         args = dict(container_name=container_name,data_point_history_id=iid(data_point_history_id),spc_chart_name=spc_chart_name,
                     container_instance_id=container_instance_id,spc_chart_instance_id=spc_chart_instance_id)
         first = await context(args)
+        signature = None
+        if diagnose_signature_echo:
+            import uuid
+            source = first['source']
+            chart = first['configuration']['chart']
+            body = {'dataPoint':{'instanceId':source['DataPointHistoryDetailId'],
+                                 'parent':{'instanceId':source['DataPointHistoryId']}},
+                    'spcChartDef':{'name':chart['Name'],'instanceId':chart['InstanceID']},
+                    'annotation':'SPC annotation signature diagnostics','exclude':False,
+                    'comments':'MCP-QUAL:'+uuid.uuid4().hex}
+            _, echo = await annotation_echo(body,first,signature_diagnostics=True)
+            fields = {key:'omitted' if key not in echo else 'explicit_empty'
+                      if (echo[key] is None or key=='AdditionalESigReqs' and echo[key]==[]) else 'nonempty'
+                      for key in ('ESigRequirement','AdditionalESigReqs')}
+            flag = echo.get('ProcessESignatures')
+            signature = {'signature_fields':fields,
+                         'validation_enabled':flag is True or flag=='true',
+                         'explicit_empty_requirements':all(value=='explicit_empty' for value in fields.values()),
+                         'execution_plan_created':False}
         if await context(args) != first: raise ValueError('SPC注释上下文读取期间发生变化。')
-        return q.encode({'complete':True,**first,'verified_success':False,'release_authorized':False})
+        return q.encode({'complete':True,**first,'verified_success':False,'release_authorized':False,
+                         **({'signature_echo':signature} if signature is not None else {})})
     except (ValueError,TypeError,KeyError,AttributeError) as exc: return q.encode({'complete':False,'error':str(exc)})
 
 

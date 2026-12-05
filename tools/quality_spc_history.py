@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictStr
 
 from tools import mcp, quality as q, quality_spc as spc, quality_spc_annotations as annotations
-from tools.quality_spc_config import chart_readiness
+from tools.quality_spc_config import chart_readiness, descriptive_snapshot, runtime_parameters
 from tools import quality_inspection as inspection
 from tools.collection_submission import digest
 from tools.process_context import ReadContext
@@ -309,13 +309,28 @@ async def persisted_presence(table, identity):
         return {'state': 'unavailable'}
 
 
+async def parameter_container_context(name, instance_id):
+    from tools.container_lifecycle import persistent_state
+    target, status = await q.container_identity(name,instance_id)
+    # The Inquiry response includes temporary view IDs. Bind durable state
+    # and stable reference identities instead of comparing the response object.
+    current = await persistent_state(target['instanceId'])
+    context = {field:q.identifier(status.get(field)) for field in
+               ('Factory','Resource','Product','MfgOrder','Spec','Operation','Step','Workflow')}
+    return target, current, context
+
+
 @mcp.tool
-async def get_spc_native_readiness(spc_chart_name: str | None = None, spc_chart_instance_id: str | None = None) -> str:
+async def get_spc_native_readiness(spc_chart_name: str | None = None, spc_chart_instance_id: str | None = None,
+        include_configuration_details: bool = False, resolve_runtime_parameters: bool = False,
+        container_name: str | None = None, container_instance_id: str | None = None) -> str:
     """只读检查当前部署可见SPC图、图类型、规则、查询、连接和持久采集点是否存在。
 
-    未知与空表分开。无需连接外部SPC引擎，不读取连接凭据，不执行SPCTxn或InlineSPCTxn。
+    未知与空表分开。该诊断只访问 MES 的配置和查询接口。
     提供明确图名称或持久ID时，另核对该图的图类型、查询、规则、连接、参数清单及副作用配置。
-    图配置存在也不构成控制限、编译规则、引擎结果或自动处置授权。
+    include_configuration_details展示依赖名称、规则成员和持久控制限参数候选。
+    resolve_runtime_parameters调用原生Query参数入口，可明确容器，输出有界参数摘要与数值候选。
+    原生参数回显只证明来源与值，生效控制限和引擎结果仍需实际引擎证据。
     """
     entities = ('SPCChartDefs', 'SPCChartTypes', 'SPCRules', 'SPCQueries')
     models = dict(zip(entities, await asyncio.gather(*(model_presence(entity) for entity in entities))))
@@ -328,11 +343,36 @@ async def get_spc_native_readiness(spc_chart_name: str | None = None, spc_chart_
         'unavailable': [key for key,item in checks.items() if item['state'] == 'unavailable'],
         'compiled_rules_verified': False, 'native_control_limits_verified': False,
         'native_engine_result_verified': False, 'ready_for_native_execution': False, 'release_authorized': False}
-    if spc_chart_name is not None or spc_chart_instance_id is not None:
+    chart_specified = spc_chart_name is not None or spc_chart_instance_id is not None
+    if ((include_configuration_details or resolve_runtime_parameters) and not chart_specified
+            or (container_name is not None or container_instance_id is not None)
+            and (not resolve_runtime_parameters or not container_name)):
+        return q.encode({'complete':False,'error':'配置与参数诊断须明确图表，容器参数仅用于原生参数解析并须指定容器名称。'})
+    if chart_specified:
         try:
             result['chart_configuration'] = await chart_readiness(spc_chart_name, spc_chart_instance_id)
         except (ValueError, TypeError, KeyError, AttributeError):
             result['chart_configuration'] = {'state': 'unavailable', 'complete': False,
                                               'blockers': ['chart_identity_or_configuration_unverified']}
         result['complete'] &= result['chart_configuration']['complete']
+    if include_configuration_details or resolve_runtime_parameters:
+        graph = result['chart_configuration']
+        if graph['state'] != 'observed':
+            return q.encode(result | {'complete':False,'error':'图表及配置身份尚未核实，无法查询详情。'})
+        try:
+            details = await descriptive_snapshot(graph) if include_configuration_details else None
+            container_context = await parameter_container_context(container_name,container_instance_id) if container_name is not None else None
+            target = container_context[0] if container_context else None
+            params = await runtime_parameters(graph,target) if resolve_runtime_parameters else None
+            reread = await chart_readiness(graph['chart']['name'],graph['chart']['id'])
+            if (reread.get('configuration_digest')!=graph['configuration_digest']
+                    or details is not None and await descriptive_snapshot(reread)!=details
+                    or target is not None and await parameter_container_context(container_name,target['instanceId'])!=container_context):
+                raise ValueError('读取期间 SPC 配置或容器上下文发生变化。')
+            if details is not None:
+                result['configuration_details'] = details
+            if params is not None:
+                result['runtime_parameters'] = params
+        except (ValueError,TypeError,KeyError,AttributeError) as exc:
+            result.update(complete=False,configuration_or_parameter_error=str(exc))
     return q.encode(result)
