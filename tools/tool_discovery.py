@@ -215,6 +215,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'get_employee_training_records': '按明确员工和固定培训要求版本读取持久培训记录。TrainingRecordMaint 写入未接入。',
         'list_catalog_items': '目录覆盖作业指导、换型保养、载具工装与称重、发运标签、排程、质量模板和订单参考资料。员工、权限、签名及现场设置只读名称和实例ID。',
         'get_catalog_item': '用 include_details 展开作业指导、任务、保养检查表、工装组、标签、路线步骤及质量模板。换型和保养定义可读取时间、数量、单位、关联配置及通知对象。管理目录可用 detail_fields 读取角色成员、权限、签名明细和现场默认配置。',
+        'get_catalog_contract': '查看目录实体的现场字段与相关引用。载具、工装和称重设备的组成员、状态原因、工装计划明细或子资源均可按实体查看支持的明细字段。',
         'update_catalog_item': '按实际 ID 和名称维护目录。员工角色、组成员、权限、签名规则及现场默认配置支持按实体修改，冻结或锁定时拒绝。集合写入后回读供核对。',
         'create_catalog_item': '按现场 Swagger 创建主数据，覆盖人员、权限、签名定义及现场设置。使用 get_catalog_contract 查看各实体字段。',
         'revise_catalog_item': '支持作业指导、任务清单、排程路线、ERP 路线、工序清单和生产过程升版或切换当前版本。编辑现有版本的明细用 update_catalog_item。',

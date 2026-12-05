@@ -108,6 +108,35 @@ WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
 ROUTING_ENTITIES = frozenset(get_args(RoutingCatalog))
 MAINTENANCE_REQUIREMENTS = frozenset({'DateReqs', 'RecurringDateReqs', 'ThruputReqs'})
 MAINTENANCE_ENTITIES = frozenset(get_args(MaintenanceConfiguration))
+EQUIPMENT_ENTITIES = frozenset(get_args(EquipmentCatalog))
+EQUIPMENT_FAMILIES = {'Carriers': 'CarrierFamilies', 'Tools': 'ToolFamilies', 'Scales': 'ScaleFamilies'}
+EQUIPMENT_GROUPS = {'CarrierGroups': 'Carriers', 'ToolGroups': 'Tools', 'ScaleGroups': 'Scales'}
+EQUIPMENT_BASE_REFERENCES = {
+    'bom': 'ResourceBOMs', 'factory': 'Factories', 'maintenanceClass': 'MaintenanceClasses',
+    'printQueue': 'PrintQueues', 'resourceStatusModel': 'ResourceStatusModels', 'resourceType': 'ResourceTypes',
+    'smartScanRule': 'SmartScanRules', 'toolPlan': 'ToolPlans', 'trainingReqGroup': 'TrainingReqGroups',
+    'vendor': 'Vendors', 'webServiceTransport': 'WebServiceTransports',
+}
+EQUIPMENT_FAMILY_REFERENCES = {'jobNotificationEmailGroup': 'EmailGroups', 'resourceStatusModel': 'ResourceStatusModels',
+                               'uiPreference': 'UIPreferences'}
+TOOL_PLAN_REFERENCES = {'tool': 'Tools', 'toolFamily': 'ToolFamilies', 'toolGroup': 'ToolGroups'}
+EQUIPMENT_STRUCTURAL_DETAILS = {
+    **{entity: ('ChildResources',) for entity in EQUIPMENT_FAMILIES},
+    **{entity: ('Entries', 'Groups', 'DefaultForObjectTypes') for entity in EQUIPMENT_GROUPS},
+    'CarrierStatusCodes': ('StatusReasons',),
+}
+EQUIPMENT_READBACK_FIELDS = {
+    'description': 'Description', 'notes': 'Notes', 'resourceFamily': 'ResourceFamily',
+    'parentResource': 'ParentResource', 'uom': 'UOM', 'workingRangeMin': 'WorkingRangeMin',
+    'workingRangeMax': 'WorkingRangeMax', 'decimalPrecision': 'DecimalPrecision', 'decimalScale': 'DecimalScale',
+    'availability': 'Availability', 'resourceState': 'ResourceState', 'resourceStatusReasons': 'ResourceStatusReasons',
+    'statusId': 'StatusId', 'statusCodeBehavior': 'StatusCodeBehavior', 'nextTxnType': 'NextTxnType',
+    'omlStatus': 'OMLStatus', 'documentSet': 'DocumentSet', 'jobNotificationEmailGroup': 'JobNotificationEmailGroup',
+    'uiPreference': 'UIPreference', 'bom': 'BOM', 'factory': 'Factory', 'maintenanceClass': 'MaintenanceClass',
+    'printQueue': 'PrintQueue', 'resourceStatusModel': 'ResourceStatusModel', 'resourceType': 'ResourceType',
+    'smartScanRule': 'SmartScanRule', 'toolPlan': 'ToolPlan', 'trainingReqGroup': 'TrainingReqGroup',
+    'vendor': 'Vendor', 'webServiceTransport': 'WebServiceTransport',
+}
 MAINTENANCE_NOTIFICATION_FIELDS = ('dueEmailTarget', 'pendingEmailTarget', 'pastDueEmailTarget')
 MAINTENANCE_REFERENCES = {
     'maintenanceReason': 'MaintenanceReasons', 'bom': 'ResourceBOMs', 'dataCollectionDef': 'DataCollectionDefs',
@@ -147,8 +176,9 @@ DELTA_COLLECTIONS = {
     **{entity: ('checklist', *MAINTENANCE_NOTIFICATION_FIELDS) for entity in MAINTENANCE_REQUIREMENTS},
     'ProductionProcesses': ('eProcedureDetails', 'eProcedureVariantDetails'), 'BillOfProcesses': ('billOfProcessOverrides',),
     'ChecklistTemplates': ('checklistEntries',),
-    'CarrierGroups': ('entries', 'groups'), 'ToolPlans': ('details',),
-    'CarrierStatusCodes': ('statusReasons',), 'ToolGroups': ('entries', 'groups'), 'ScaleGroups': ('entries', 'groups'),
+    **{entity: ('childResources',) for entity in EQUIPMENT_FAMILIES},
+    **{entity: ('entries', 'groups', 'defaultForObjectTypes') for entity in EQUIPMENT_GROUPS},
+    'ToolPlans': ('details',), 'CarrierStatusCodes': ('statusReasons',),
     'ShipmentDestinationGrps': ('entries', 'groups'), 'PrinterLabelDefinitions': ('labelTags',),
     'SchedulingRoutes': ('routeSteps',), 'ERPRoutes': ('routeSteps',),
     'ProcessModelTemplates': ('details', 'organizations', 'onCompleteRules', 'onStartRules'),
@@ -359,6 +389,10 @@ def _body(entity, fields, contract, *, require_fields=False):
         if entity in MAINTENANCE_REQUIREMENTS:
             for collection in DELTA_COLLECTIONS[entity]:
                 _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
+    elif entity in EQUIPMENT_ENTITIES and not path.endswith('/RequestSelectionValues'):
+        for collection in DELTA_COLLECTIONS.get(entity, ()):
+            _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
+        _validate_equipment_fields(entity, payload)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         for collection in collections:
@@ -408,6 +442,28 @@ def _validate_maintenance_fields(entity, payload):
             raise ValueError(f'{field} 须为非负数。')
 
 
+def _validate_equipment_fields(entity, payload):
+    if payload.get('availability') is not None and payload['availability'] not in (1, 2):
+        raise ValueError('availability 须为 1（可用）或 2（不可用）。')
+    if entity == 'CarrierStatusCodes' and payload.get('resourceState') is not None and payload['resourceState'] not in range(1, 7):
+        raise ValueError('载具状态码的 resourceState 须为 1..6。')
+    if entity == 'Scales' and any(payload.get(key) is not None and payload[key] < 0
+                                  for key in ('decimalPrecision', 'decimalScale')):
+        raise ValueError('称重设备的小数精度与小数位数须为非负整数。')
+    if entity == 'ToolPlans':
+        for row in _equipment_detail_values(payload, 'details'):
+            minimum, maximum = row.get('minRequired'), row.get('maxRequired')
+            if any(value is not None and value < 0 for value in (minimum, maximum)):
+                raise ValueError('工装计划需求数量须为非负整数。')
+            if minimum is not None and maximum is not None and minimum > maximum:
+                raise ValueError('工装计划最少需求不能大于最多需求。')
+
+
+def _equipment_detail_values(payload, field):
+    return [*(payload.get(field) or ()), *(delta['value'] for delta in payload.get(field + '-Expanded') or ()
+                                           if isinstance(delta, dict) and delta.get('value') is not None)]
+
+
 def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, *, max_rows=None):
     item_ref = schema.get('properties', {}).get(collection, {}).get('items', {}).get('$ref', '')
     required = set(schemas.get(item_ref.rsplit('/', 1)[-1], {}).get('required', ()))
@@ -438,17 +494,20 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
         raise ValueError('检查表员工、事务日期及完工备注由 CompleteMaintenance 事务记录。')
     row_names = set()
     for row in additions:
+        if collection == 'defaultForObjectTypes' and type(row) is int:
+            continue
         if not isinstance(row, dict) or not row:
             raise ValueError(f'{collection} 新增行须填写业务字段。')
         missing = required - {key for key, value in row.items() if value is not None}
         if missing:
             raise ValueError(f'{collection} 新增行缺少 ' + ', '.join(sorted(missing)))
-        identity_field = 'checklistId' if collection == 'checklist' else 'name'
+        identity_field = {'checklist': 'checklistId', 'details': 'itemName'}.get(collection, 'name')
         if identity_field in required:
             name = _nonempty(row[identity_field], '明细标识').casefold()
-            if name in row_names:
-                raise ValueError(f'{collection} 同一次提交中新增的明细名称不能重复。')
-            row_names.add(name)
+            if identity_field != 'itemName':
+                if name in row_names:
+                    raise ValueError(f'{collection} 同一次提交中新增的明细名称不能重复。')
+                row_names.add(name)
         if collection == 'checklist' and 'instruction' in required:
             _nonempty(row['instruction'], '检查表说明')
 
@@ -506,6 +565,9 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in EQUIPMENT_ENTITIES:
+        await _check_equipment_references(entity, payload, target)
+        return
     if entity in MAINTENANCE_ENTITIES:
         await _check_maintenance_references(entity, payload, target)
         return
@@ -529,6 +591,94 @@ async def _check_catalog_references(entity, payload, target=None):
     ctx = ReadContext(2 * len(supplied))
     for row, field, catalog in supplied:
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+
+
+async def _check_equipment_references(entity, payload, target):
+    root = {}
+    rows = []
+    member_references = []
+    hierarchy_fields = {}
+    if entity in EQUIPMENT_FAMILIES:
+        hierarchy_catalog = 'Resources' if entity == 'Tools' else entity
+        root = {**EQUIPMENT_BASE_REFERENCES, 'resourceFamily': EQUIPMENT_FAMILIES[entity],
+                'parentResource': hierarchy_catalog}
+        if entity == 'Scales':
+            root['uom'] = 'UOMs'
+            if {'workingRangeMin', 'workingRangeMax'} & payload.keys():
+                minimum = payload.get('workingRangeMin', (target or {}).get('WorkingRangeMin'))
+                maximum = payload.get('workingRangeMax', (target or {}).get('WorkingRangeMax'))
+                if minimum is not None and maximum is not None and minimum > maximum:
+                    raise ValueError('称重设备工作范围的下限不能大于上限。')
+        children = _equipment_detail_values(payload, 'childResources')
+        member_references.extend((ref, hierarchy_catalog) for ref in children)
+        if payload.get('parentResource'):
+            hierarchy_fields['ParentResource'] = (hierarchy_catalog, [payload['parentResource']])
+        if children:
+            hierarchy_fields['ChildResources'] = (hierarchy_catalog, children)
+    elif entity in EQUIPMENT_FAMILIES.values():
+        root = EQUIPMENT_FAMILY_REFERENCES
+    elif entity in EQUIPMENT_GROUPS:
+        root = {'newEntry': EQUIPMENT_GROUPS[entity], 'newGroup': entity}
+        entries = _equipment_detail_values(payload, 'entries')
+        groups = _equipment_detail_values(payload, 'groups')
+        member_references.extend((ref, EQUIPMENT_GROUPS[entity]) for ref in entries)
+        member_references.extend((ref, entity) for ref in groups)
+        if payload.get('newGroup'):
+            groups.append(payload['newGroup'])
+        if groups:
+            hierarchy_fields['Groups'] = (entity, groups)
+    elif entity == 'ToolPlans':
+        root = {'documentSet': 'DocumentSets'}
+        rows = [(row, field, catalog) for row in _equipment_detail_values(payload, 'details')
+                for field, catalog in TOOL_PLAN_REFERENCES.items() if row.get(field) is not None]
+    elif entity == 'CarrierStatusCodes':
+        root = {'resourceStatusReasons': 'ResStatusReasonGroups'}
+        for ref in _equipment_detail_values(payload, 'statusReasons'):
+            catalog = 'CarrierStatusReasons' if ref.get('cdoTypeName') == 'CarrierStatusReason' else 'ResourceStatusReasons'
+            member_references.append((ref, catalog))
+
+    supplied = rows + [(payload, field, catalog) for field, catalog in root.items() if payload.get(field) is not None]
+    ctx = ReadContext(2 * (len(supplied) + len(member_references)) + (160 if hierarchy_fields else 0))
+    target_name = payload.get('name') or (target or {}).get('Name')
+    for field, (catalog, refs) in hierarchy_fields.items():
+        await _check_equipment_hierarchy(ctx, catalog, field, refs, target_name,
+                                         (target or {}).get('InstanceID'))
+    for row, field, catalog in supplied:
+        row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+    for ref, catalog in member_references:
+        ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
+
+
+async def _check_equipment_hierarchy(ctx, entity, field, refs, target_name, target_id):
+    pending = list(refs)
+    seen = set()
+    while pending:
+        ref = pending.pop()
+        if not isinstance(ref, dict):
+            raise ValueError('层级引用须为对象。')
+        name, instance_id = _value(ref, 'name'), _value(ref, 'instanceId')
+        if ((target_name and isinstance(name, str) and name.casefold() == target_name.casefold())
+                or (target_id and isinstance(instance_id, str) and instance_id.casefold() == target_id.casefold())):
+            raise ValueError(f'{field} 不能引用自身或形成循环层级。')
+        key = (name, instance_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        item = await ctx.resolve(entity, reference(name or '', identifier(instance_id) if instance_id else None),
+                                 revisioned=False)
+        actual_id = identifier(item['InstanceID'])
+        if target_id and actual_id.casefold() == target_id.casefold():
+            raise ValueError(f'{field} 不能形成循环层级。')
+        if field not in item or _has_next_link(item):
+            raise ValueError(f'{field} 层级数据不完整。')
+        children = item[field]
+        if field == 'ParentResource':
+            if children is not None:
+                pending.append(children)
+        elif isinstance(children, list):
+            pending.extend(children)
+        else:
+            raise ValueError(f'{field} 层级集合无效。')
 
 
 async def _check_maintenance_references(entity, payload, target):
@@ -627,18 +777,27 @@ async def _target(entity, instance_id, name, revision):
 
 
 async def _expand_catalog_details(ctx, entity, base, fields):
-    data = await ctx.get(entity, identifier(base['InstanceID']), {'$expand': ','.join(fields)})
     identity_fields = ('InstanceID', 'Name', 'Revision') if entity in REVISIONED else ('InstanceID', 'Name')
+    structural = set(EQUIPMENT_STRUCTURAL_DETAILS.get(entity, ()))
+    params = {}
+    nested = [field for field in fields if field not in structural]
+    if nested:
+        params['$expand'] = ','.join(nested)
+    if structural.intersection(fields):
+        params['$select'] = ','.join((*identity_fields, *fields))
+    data = await ctx.get(entity, identifier(base['InstanceID']), params)
     if (any(data.get(key) != base.get(key) for key in identity_fields)
             or any(not isinstance(data.get(field), list) for field in fields)):
         raise ValueError('明细展开未核实实体身份或缺少集合。')
-    return data
+    return {**base, **data} if '$select' in params else data
 
 
 async def _submit(entity, method, path, body, *, instance_id=None, name=None, revision=None):
     response = await request(method, path, body=body, response_formatter=raw_json)
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
-    verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or entity in MAINTENANCE_ENTITIES
+    verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or (
+        entity in MAINTENANCE_ENTITIES or entity in EQUIPMENT_ENTITIES
+    )
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
     if response.startswith(('❌', 'Error')):
@@ -682,6 +841,8 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                           'product': 'Product'}
                 if entity in MAINTENANCE_ENTITIES:
                     fields.update(MAINTENANCE_READBACK_FIELDS)
+                if entity in EQUIPMENT_ENTITIES:
+                    fields.update(EQUIPMENT_READBACK_FIELDS)
                 checks = {field: field in result['readback'] and _readback_matches(key, result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
                 if checks:

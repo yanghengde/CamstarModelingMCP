@@ -2,6 +2,7 @@
 
 from fastapi.testclient import TestClient
 from mcp.types import LATEST_PROTOCOL_VERSION
+from tools.catalog_modeling import EQUIPMENT_ENTITIES
 
 import web.app as app_module
 
@@ -91,7 +92,7 @@ def test_streamable_http_auth_initialize_list_and_call(monkeypatch):
             entity_schema = str(listed_tools[name]["properties"]["entity"])
             supported = entities
             if name != "revise_catalog_item":
-                supported = entities | {"SetupAccesses", "MaintenanceClasses", "MaintenanceReasons"}
+                supported = entities | EQUIPMENT_ENTITIES | {"SetupAccesses", "MaintenanceClasses", "MaintenanceReasons"}
             assert all(f"'{entity}'" in entity_schema for entity in supported)
 
         called = client.post(

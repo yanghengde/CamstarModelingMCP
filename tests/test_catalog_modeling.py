@@ -168,7 +168,8 @@ def test_detail_selection_for_all_stages(monkeypatch, entity, collection):
     revision = 'A' if entity in catalog.REVISIONED else None
     result = run(catalog.get_catalog_item(entity, name='Sample', revision=revision, detail_fields=[collection]))
     assert result['complete'] and result['data'][collection] == []
-    assert read.await_args.kwargs['params'] == {'$expand': collection}
+    expected = {'$select': 'InstanceID,Name,StatusReasons'} if entity == 'CarrierStatusCodes' else {'$expand': collection}
+    assert read.await_args.kwargs['params'] == expected
     result = run(catalog.get_catalog_item(entity, instance_id=ID, detail_fields=['Unlisted']))
     assert result['submission_state'] == 'not_submitted'
     assert read.await_count == 3
@@ -430,6 +431,56 @@ def test_date_requirement_compares_schedule_instant_on_readback(monkeypatch):
                                  {'scheduleDate': '2026-12-06T08:00:00+08:00'}, instance_id=ID))
     assert result['submission_state'] == 'acknowledged' and result['field_checks'] == {'ScheduleDate': True}
     write.assert_awaited_once()
+
+
+def test_equipment_group_prevents_indirect_cycle(monkeypatch):
+    nested_id = '00000000000000ac'
+    resolve = AsyncMock(return_value={
+        'Name': 'Nested', 'InstanceID': nested_id, 'Groups': [{'InstanceId': ID, 'Name': 'Parent'}],
+    })
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    with pytest.raises(ValueError, match='循环层级'):
+        asyncio.run(catalog._check_catalog_references('ToolGroups', {
+            'groups-Expanded': [{'listItemAction': 'add', 'value': {'name': 'Nested', 'instanceId': nested_id}}],
+        }, {'Name': 'Parent', 'InstanceID': ID}))
+    resolve.assert_awaited_once_with('ToolGroups', {'Name': 'Nested', 'InstanceID': nested_id}, revisioned=False)
+
+
+def test_carrier_status_detail_reads_structural_reason_codes(monkeypatch):
+    base = {'Name': 'Available', 'InstanceID': ID, 'Availability': 1}
+    read = AsyncMock(side_effect=[json.dumps(base), json.dumps({
+        'Name': 'Available', 'InstanceID': ID, 'StatusReasons': [{'Name': 'Again'}],
+    })])
+    monkeypatch.setattr(process_context, 'request', read)
+    result = run(catalog.get_catalog_item('CarrierStatusCodes', instance_id=ID, include_details=True))
+    assert result['complete'] and result['data']['Availability'] == 1
+    assert result['data']['StatusReasons'] == [{'Name': 'Again'}]
+    assert read.await_args.kwargs['params'] == {'$select': 'InstanceID,Name,StatusReasons'}
+
+
+def test_scale_partial_range_and_typed_references(monkeypatch):
+    with pytest.raises(ValueError, match='工作范围'):
+        asyncio.run(catalog._check_catalog_references('Scales', {'workingRangeMin': 6}, {
+            'Name': 'Scale', 'InstanceID': ID, 'WorkingRangeMax': 5,
+        }))
+    resolve = AsyncMock(side_effect=[{'Name': 'Family', 'InstanceID': ID}, {'Name': 'kg', 'InstanceID': ID}])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    fields = {'resourceFamily': {'name': 'Family'}, 'uom': {'name': 'kg'}, 'workingRangeMin': 0, 'workingRangeMax': 5}
+    asyncio.run(catalog._check_catalog_references('Scales', fields))
+    assert [call.args[0] for call in resolve.await_args_list] == ['ScaleFamilies', 'UOMs']
+    assert fields['uom']['instanceId'] == ID
+
+
+def test_tool_plan_checks_limits_and_resolves_tool_requirements(monkeypatch):
+    with pytest.raises(ValueError, match='最少需求'):
+        catalog._validate_equipment_fields('ToolPlans', {'details': [{'minRequired': 3, 'maxRequired': 2}]})
+    resolve = AsyncMock(side_effect=[{'Name': 'Family', 'InstanceID': ID}, {'Name': 'Group', 'InstanceID': ID}])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    row = {'itemName': 'Fit', 'toolFamily': {'name': 'Family'}, 'toolGroup': {'name': 'Group'},
+           'minRequired': 1, 'maxRequired': 2}
+    asyncio.run(catalog._check_catalog_references('ToolPlans', {'details': [row]}))
+    assert [call.args[0] for call in resolve.await_args_list] == ['ToolFamilies', 'ToolGroups']
+    assert row['toolFamily']['instanceId'] == row['toolGroup']['instanceId'] == ID
 
 
 def test_identity_catalog_projects_server_rows_and_blocks_sensitive_fields(monkeypatch):

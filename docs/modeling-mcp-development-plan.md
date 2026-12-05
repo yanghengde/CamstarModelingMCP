@@ -22,7 +22,7 @@
 |---|---|
 | 1 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists`。支持读取基本及变体明细，按固定版本校验作业指导与任务清单的引用。`update_spec` 支持绑定作业指导，`update_mfgorder` 支持绑定工单生产前和生产后作业指导。 |
 | 2 | `Setups`、`SetupAccesses`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs` 独立维护。保养要求支持检查表和通知对象增量、字段校验、关联解析与回读。 |
-| 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies`。支持展开组成员、载具状态原因和工装计划明细，组成员及状态原因可增量提交。 |
+| 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies` 独立维护，支持组成员、层级、载具状态原因、工装计划及称重范围的核对与回读。 |
 | 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。支持展开并回读发运目的地组成员及标签字段。 |
 | 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses` 共用独立目录维护和升版入口。已接入明细增量、引用校验和实例回读。生产过程仍受现场查询错误及原生维护权限限制。 |
 | 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。可展开检查表条目、响应、模板规则和培训组成员，响应集支持增量提交。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 可独立建档、查询、修改和删除。配置项包括员工角色、组成员、角色权限、电子签名规则、现场默认工艺与开工原因等。 |
@@ -74,3 +74,17 @@
 用 `get_catalog_contract` 查现场字段，通过现有目录工具创建、查询、更新或删除。`Setups` 和三类保养要求支持 `revise_catalog_item`。日期、周期与吞吐要求可通过 `checklist-Expanded` 增删改检查表，并可维护到期、预警与逾期通知对象。资源 BOM、采集定义、维护原因、员工组和通知引用均按对应目录解析。检查表完工人、完工时间和完工备注由设备保养完工事务记录。
 
 当前账号已读到换型定义、维护原因及日期保养实例，并回读了日期保养检查表及通知集合。其余类型本次只读探测无可见样本。设备激活、实际换型、提醒触发和保养完成仍须用设备事务取证，本轮没有提交现场写入。
+
+### 载具、工装与称重建模
+
+| 目录实体 | 维护范围 |
+|---|---|
+| `Carriers`、`Tools`、`Scales` | 资源族、工厂、维护类别、工装计划等配置及父子资源关系。称重设备同时校验单位、工作范围及小数位配置。 |
+| `CarrierFamilies`、`ToolFamilies`、`ScaleFamilies` | 分类定义和原生状态模型、通知组、界面偏好引用。 |
+| `CarrierGroups`、`ToolGroups`、`ScaleGroups` | 直接成员、子组和默认对象类型配置，支持集合增量。新增子组前检查是否会把原组纳入自身的层级。 |
+| `CarrierStatusCodes`、`CarrierStatusReasons` | 状态定义和允许的原因关联。载具专用原因引用可明确传入 `cdoTypeName: CarrierStatusReason`，通用原因按 `ResourceStatusReasons` 解析。 |
+| `ToolPlans` | 文档集、计划项、工装或工装族及工装组引用，校验最少和最多需求。 |
+
+查询用 `list_catalog_items`、`get_catalog_item`、`count_catalog_items`。维护用 `create_catalog_item`、`update_catalog_item` 和 `delete_catalog_item`。这十二类对象在现场契约中按名称管理。组成员、父子资源及状态原因是原生结构集合，查询用 `detail_fields`，写入局部调整可使用对应的 `-Expanded` 字段。工装计划用 `Details` 读取，用 `details-Expanded` 提交明细变更。
+
+现场可读取载具及载具状态码实例，其余对象本轮只读查询无可见样本。真实配置写入、载具现场流转及称重应用效果仍待现场验收。
