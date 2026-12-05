@@ -216,7 +216,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'list_catalog_items': '目录覆盖作业指导、换型保养、载具工装与称重、发运标签、排程、质量模板和订单参考资料。员工、权限、签名及现场设置只读名称和实例ID。',
         'get_catalog_item': '用 include_details 展开作业指导、任务、保养检查表、工装组、标签、路线步骤及质量模板。换型和保养定义可读取时间、数量、单位、关联配置及通知对象。管理目录可用 detail_fields 读取角色成员、权限、签名明细和现场默认配置。',
         'get_catalog_contract': '查看目录实体的现场字段、引用和可展开明细。质量流程模板可用 schema_name=ProcessObjectChanges 查询可用的活动、阶段和规则结构。',
-        'update_catalog_item': '按实际 ID 和名称维护目录。员工角色、组成员、权限、签名规则及现场默认配置支持按实体修改，冻结或锁定时拒绝。集合写入后回读供核对。',
+        'update_catalog_item': '按实际 ID 和名称维护目录。支持员工角色、员工组与签名角色组成员、权限及签名规则。按原集合核对增量目标，写入后返回 field_checks 和 collection_checks。',
         'create_catalog_item': '按现场 Swagger 创建主数据，覆盖人员、权限、签名定义及现场设置。使用 get_catalog_contract 查看各实体字段。',
         'revise_catalog_item': '支持作业指导、任务清单、路线、生产过程、检查表模板及流程模型模板升版或切换当前版本。编辑现有版本的明细用 update_catalog_item。',
         'delete_catalog_item': '按 ID、预期名称及版本删除明确的目录实例。管理类对象核对冻结和锁定状态，提交后查验原 ID。',

@@ -102,3 +102,19 @@
 使用现有目录工具查询、新建、更新和删除，`ChecklistTemplates` 和 `ProcessModelTemplates` 另支持升版和切换当前版本。用 `get_catalog_contract(schema_name="ProcessObjectChanges")` 查看可用明细类型。规则字段使用原生名称 `onStartRules`、`onCompleteRules`、`onExecuteRules`。组织和分流业务规则使用普通集合读取，活动内的 `Checklist` 可展开其条目。
 
 现场写入契约未开放分流明细的 `AutoRoute`、`CARRequired` 和 `ProcessModel`，流程嵌套审批表的写入也未接入。五类目录查询成功但当前账号未查到可见实例。本轮验证了请求体与只读接口，逐项保存和事件执行效果仍需现场样本验收。
+
+### 人员、权限与电子签名配置
+
+| 目录实体 | 独立维护范围 |
+|---|---|
+| `Employees` | 基本信息、登录与建模开关、主组织、培训计划、签名角色组、员工角色明细。 |
+| `EmployeeGroups` | 员工成员、同类子组和默认对象类型。 |
+| `Roles` | 角色类型、员工成员、组织范围及权限明细。 |
+| `RolePermissionses` | 独立权限定义及权限方式、对象标识和模式集合。 |
+| `ESigRequirements` | 签名含义、签名角色、协签角色、签名数量和验证方式。 |
+| `ESigRoleGroups` | 角色成员、同类子组和默认对象类型。 |
+| `ESigMeanings` | 独立维护签名含义定义。 |
+
+继续使用现有目录的创建、读取、修改和删除工具。已有行增量可使用行键或索引，工具先读取完整的原集合并核对目标，再提交一次。响应中的 `field_checks` 和 `collection_checks` 分别记录字段和集合最终状态。权限明细内嵌模式增量可提交，但读回验证依赖现场返回的结构。口令和令牌不通过目录表单传输。
+
+当前账号可以读取员工角色、角色成员、角色权限和员工组成员。`RolePermissionses` 的按 ID 读取返回 MES 权限错误 13369354，修改和删除仍待有权限的账号验证。三类电子签名定义当前未查到可见样本。本轮只做契约和只读验收，未提交真实权限变更或签名事务。

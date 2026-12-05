@@ -106,6 +106,7 @@ PERSONNEL_COLLECTION_SCHEMAS = {
     'eSigReqDetails': 'ESigReqDetailChanges', 'entries': 'NamedObjectRef', 'groups': 'NamedObjectRef',
     'defaultForObjectTypes': '',
 }
+PERSONNEL_GROUP_MEMBERS = {'EmployeeGroups': 'Employees', 'ESigRoleGroups': 'Roles'}
 WRITABLE_CATALOG_ENTITIES = frozenset(value for group in get_args(ExtendedEntity) for value in get_args(group))
 INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
                        'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
@@ -381,8 +382,8 @@ async def _submit_managed(entity, method, path, body, target, *, targets=None):
             outcome.update(readback_details_complete=complete, collection_checks=verified_collections,
                            verified=ack and complete and all(checks.values())
                            and all(verified_collections.get(field) is True for field in collections))
-            if not outcome['verified']:
-                outcome['readback_required'] = True
+        if not outcome['verified']:
+            outcome['readback_required'] = True
     except (ValueError, KeyError, TypeError, AttributeError):
         outcome['readback_required'] = True
     return raw_json(outcome)
@@ -424,15 +425,21 @@ def _managed_delta_targets(entity, body, before):
     targets = {}
     for key, field in IDENTITY_COLLECTIONS.get(entity, {}).items():
         deltas = body.get(key + '-Expanded') or ()
+        original = before.get(field)
         selected = {}
+        removed = []
+        indexed_insert = False
         for position, delta in enumerate(deltas):
-            if (delta.get('listItemAction') or 'change') == 'add':
+            action = delta.get('listItemAction') or 'change'
+            if action == 'add':
+                indexed_insert |= delta.get('index') is not None
                 continue
-            original = before.get(field)
             if not isinstance(original, list) or _has_next_link(before):
                 raise ValueError(f'{field} 的原始集合未完整读取。')
             selector = delta.get('key')
             index = delta.get('index')
+            if selector and not (selector.get('name') or selector.get('instanceId')):
+                raise ValueError(f'{field} 的行键须提供名称或实例 ID。')
             matches = [i for i, row in enumerate(original) if _personnel_value_matches(row, selector)] if selector else []
             if selector:
                 if len(matches) != 1 or index is not None and index != matches[0]:
@@ -440,7 +447,11 @@ def _managed_delta_targets(entity, body, before):
                 index = matches[0]
             if type(index) is not int or not 0 <= index < len(original) or index in selected.values():
                 raise ValueError(f'{field} 的变更索引无效或指向重复记录。')
+            if delta.get('index') is not None and (indexed_insert or any(old < index for old in removed)):
+                raise ValueError(f'{field} 的索引会随前序增删变化，请使用行键或按降序删除。')
             selected[position] = index
+            if action == 'delete':
+                removed.append(index)
         if selected:
             targets[field] = {position: original[index] for position, index in selected.items()}
     return targets
@@ -667,6 +678,36 @@ def _validate_quality_definition(payload, method, schemas):
                 _nonempty(entry['checklistText'], '检查表条目文字')
 
 
+def _validate_personnel_definition(entity, payload, method, schemas):
+    for field in IDENTITY_COLLECTIONS.get(entity, {}):
+        element = PERSONNEL_COLLECTION_SCHEMAS[field]
+        schema = {'properties': {field: {'items': {'$ref': f'#/components/schemas/{element}'}}}}
+        _validate_catalog_detail_rows(field, payload, method, schema, schemas)
+    membership = {'Employees': ('roles', 'role'), 'Roles': ('members', 'employee')}.get(entity)
+    if membership:
+        field, participant = membership
+        additions = [*(payload.get(field) or ()), *(delta['value'] for delta in payload.get(field + '-Expanded') or ()
+                                                      if delta.get('listItemAction') == 'add')]
+        if any(not row.get(participant) for row in additions):
+            raise ValueError(f'新建 {field} 关系须指定 {participant}。')
+    for row in _catalog_detail_values(payload, 'eSigReqDetails'):
+        if row.get('signatureCount') is not None and row['signatureCount'] <= 0:
+            raise ValueError('签名要求的 signatureCount 须大于零。')
+    for row in _catalog_detail_values(payload, 'permissions'):
+        if 'modes' in row and 'modes-Expanded' in row:
+            raise ValueError('modes 和 modes-Expanded 请选择一种。')
+        _validate_catalog_detail_rows('modes', row, method, {}, schemas)
+        object_ref = row.get('objectInstanceId')
+        object_id = (object_ref or {}).get('instanceId')
+        id_string = row.get('objectInstanceIdString')
+        if object_id is not None:
+            identifier(object_id)
+        if id_string:
+            identifier(id_string)
+        if object_id and id_string and object_id.casefold() != id_string.casefold():
+            raise ValueError('权限对象的实例 ID 与 objectInstanceIdString 不一致。')
+
+
 def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, *, max_rows=None):
     item_ref = schema.get('properties', {}).get(collection, {}).get('items', {}).get('$ref', '')
     required = set(schemas.get(item_ref.rsplit('/', 1)[-1], {}).get('required', ()))
@@ -685,7 +726,7 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
             additions.append(delta.get('value'))
         elif not delta.get('key') and (type(delta.get('index')) is not int or delta['index'] < 0):
             raise ValueError(f'{collection} 的 change 和 delete 须提供行键或非负索引。')
-        elif action == 'change' and not delta.get('value'):
+        elif action == 'change' and (delta.get('value') is None or delta['value'] == {}):
             raise ValueError(f'{collection} 的 change 须提供变更字段。')
         elif action == 'delete' and delta.get('value') is not None:
             raise ValueError(f'{collection} 的 delete 只接受行定位信息。')
@@ -697,7 +738,7 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
         raise ValueError('检查表员工、事务日期及完工备注由 CompleteMaintenance 事务记录。')
     row_names = set()
     for row in additions:
-        if collection == 'defaultForObjectTypes' and type(row) is int:
+        if collection in ('defaultForObjectTypes', 'modes') and type(row) is int:
             continue
         if not isinstance(row, dict) or not row:
             raise ValueError(f'{collection} 新增行须填写业务字段。')
@@ -799,6 +840,54 @@ async def _check_catalog_references(entity, payload, target=None):
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
 
 
+async def _check_personnel_references(entity, payload, target=None):
+    if entity not in PERSONNEL_ENTITIES:
+        return
+    references = []
+    members = []
+    groups = []
+    if entity == 'Employees':
+        for field, catalog in (('primaryOrganization', 'Organizations'), ('trainingPlan', 'TrainingPlans'),
+                               ('eSigRoleGroup', 'ESigRoleGroups')):
+            if payload.get(field) is not None:
+                references.append((payload, field, catalog))
+    if entity in ('Employees', 'Roles'):
+        field, parent, member, catalog = (
+            ('roles', 'employee', 'role', 'Roles') if entity == 'Employees'
+            else ('members', 'role', 'employee', 'Employees')
+        )
+        for row in _catalog_detail_values(payload, field):
+            parent_ref = row.get(parent)
+            if parent_ref is not None:
+                _check_personnel_parent(parent_ref, payload['name'], (target or {}).get('InstanceID'))
+            for key, group in ((member, catalog), ('organization', 'Organizations')):
+                if row.get(key) is not None:
+                    references.append((row, key, group))
+    elif entity in PERSONNEL_GROUP_MEMBERS:
+        members.extend((ref, PERSONNEL_GROUP_MEMBERS[entity]) for ref in _catalog_detail_values(payload, 'entries'))
+        groups = _catalog_detail_values(payload, 'groups')
+        members.extend((ref, entity) for ref in groups)
+    elif entity == 'ESigRequirements':
+        for row in _catalog_detail_values(payload, 'eSigReqDetails'):
+            for field, catalog in (('meaning', 'ESigMeanings'), ('role', 'Roles'), ('cosignerRole', 'Roles')):
+                if row.get(field) is not None:
+                    references.append((row, field, catalog))
+    ctx = ReadContext(2 * (len(references) + len(members)) + (160 if groups else 0))
+    if groups:
+        await _check_catalog_hierarchy(ctx, entity, 'Groups', groups, payload['name'], (target or {}).get('InstanceID'))
+    for row, field, catalog in references:
+        row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+    for ref, catalog in members:
+        ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
+
+
+def _check_personnel_parent(ref, expected_name, expected_id):
+    name, instance_id = ref.get('name'), ref.get('instanceId')
+    if (not (name or instance_id) or name is not None and name != expected_name
+            or instance_id is not None and identifier(instance_id).casefold() != (expected_id or '').casefold()):
+        raise ValueError('角色成员关系引用的父对象与当前维护的员工或角色不一致。')
+
+
 async def _check_quality_references(payload):
     pending = [payload]
     references = []
@@ -879,7 +968,7 @@ async def _check_equipment_references(entity, payload, target):
     ctx = ReadContext(2 * (len(supplied) + len(member_references)) + (160 if hierarchy_fields else 0))
     target_name = payload.get('name') or (target or {}).get('Name')
     for field, (catalog, refs) in hierarchy_fields.items():
-        await _check_equipment_hierarchy(ctx, catalog, field, refs, target_name,
+        await _check_catalog_hierarchy(ctx, catalog, field, refs, target_name,
                                          (target or {}).get('InstanceID'))
     for row, field, catalog in supplied:
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
@@ -887,7 +976,7 @@ async def _check_equipment_references(entity, payload, target):
         ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
 
 
-async def _check_equipment_hierarchy(ctx, entity, field, refs, target_name, target_id):
+async def _check_catalog_hierarchy(ctx, entity, field, refs, target_name, target_id):
     pending = list(refs)
     seen = set()
     while pending:
@@ -1301,6 +1390,7 @@ async def create_catalog_item(entity: WritableCatalogEntity, fields: dict) -> st
             raise ValueError('目标名称已存在，请查询现有对象或使用显式升版。')
         method, path, _, _ = contract
         if entity in IDENTITY_ENTITIES:
+            await _check_personnel_references(entity, body)
             return await _submit_managed(entity, method, path, body, {'Name': name})
         return await _submit(entity, method, path, body, name=name, revision=revision)
     except (ValueError, KeyError, TypeError) as exc:

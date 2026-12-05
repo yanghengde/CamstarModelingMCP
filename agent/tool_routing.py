@@ -10,7 +10,7 @@ GROUP_TERMS = {
     "collection": r"采集|采样|测量|collection|datapoint",
     "material": (r"bom|物料|用料|耗料|投料|补投|退料|换料|退换料|component(?:remove|replace|distribute)|零件|产品族|产品升版|产品维护|产品.*(?:变更包|升版|变更记录版本)|productfamily|productfamilies|product(?:type)?maint|\bparts?\b|partfamily|partfamilies|partmaint|billtype|substitutionreason|文档集|文档.{0,6}主数据|documentsets?|documentmaint"
                  r"|配方|派工规则|维修代码|培训(?:要求|计划|记录|组)|过程计时器|recipes?|dispatchrules?|jobrepaircodes?|training(?:requirements?|plans?|records?|reqgroups?)|processtimer|电子作业指导|作业指导(?:建模|模板|程序|维护)|任务清单|工单作业程序|electronicprocedures?|(?:mfgorder)?tasklists?|mfgorderprocedures?"
-                 r"|换型配置|保养(?:类别|原因|要求)|载具(?:组|族|状态|主数据)|工装|量具|称重|发运目的地|打印队列|标签定义|排程路线|ERP路线|工序清单|生产过程|检查表模板|响应集|(?:流程模型|活动|分流)模板|员工组|角色权限|签名(?:要求|含义|角色组)|现场设置|销售订单|客户主数据|供应商|订单类型|所有者|开工原因"
+                 r"|换型配置|保养(?:类别|原因|要求)|载具(?:组|族|状态|主数据)|工装|量具|称重|发运目的地|打印队列|标签定义|排程路线|ERP路线|工序清单|生产过程|检查表模板|响应集|(?:流程模型|活动|分流)模板|员工(?:组|主数据|资料|角色|登录)|维护员工|角色(?:权限|定义|成员|建模)|签名(?:要求|含义|角色组)|\bemployees?\b|现场设置|销售订单|客户主数据|供应商|订单类型|所有者|开工原因"
                  r"|maintenance(?:classes|reasons)|(?:recurring)?datereqs|thruputreqs|setupaccesses|carrier(?:families|groups|statuscodes|statusreasons)|tool(?:plans|groups|families)|scales|scale(?:groups|families)|shipmentdestination|printqueues|printerlabeldefinitions|schedulingroutes|erproutes|billofprocesses|productionprocesses|checklisttemplates|responsesets|processmodeltemplates|activitytemplates|triagespecs|employeegroups|rolepermissions|esig(?:requirements|meanings|rolegroups)|shopfloorsettings|salesorders|vendors|ordertypes|startreasons"),
     "resource": r"resource|设备|资源|机台|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
@@ -82,6 +82,7 @@ ROUTING_SECTIONS = [
     (('material',), "换型和设备保养定义使用目录工具，entity 选 Setups、SetupAccesses、MaintenanceClasses、MaintenanceReasons、DateReqs、RecurringDateReqs 或 ThruputReqs。检查表配置用 checklist 或 checklist-Expanded，日期时间要有时区。设备激活、实际换型和完工沿用资源事务工具。"),
     (('material',), "载具、工装和称重设备主数据用目录工具。组成员按 CarrierGroups、ToolGroups 或 ScaleGroups 维护。载具状态码和原因用 CarrierStatusCodes、CarrierStatusReasons，工装计划用 ToolPlans，称重单位和工作范围用 Scales。实际载具流转和生产记录沿用现场事务工具。"),
     (('material',), "检查表模板、响应集、流程模型模板、活动模板和分流配置，使用目录工具的 ChecklistTemplates、ResponseSets、ProcessModelTemplates、ActivityTemplates 和 TriageSpecs。模板定义先用 get_catalog_contract 核对字段。实际事件分流、执行活动及审批继续由各质量事务处理。"),
+    (('material',), "员工、员工组、角色、角色权限和电子签名定义，使用目录工具的 Employees、EmployeeGroups、Roles、RolePermissionses、ESigRequirements、ESigRoleGroups 和 ESigMeanings。修改成员和签名明细先核对原 ID、原配置及引用。MES 权限错误如实返回。实际审批和电子签名使用原业务事务。"),
     (('spec',), "Spec 使用反查用 get_spec_usage，区分固定版本与跟随 ROR。指定事务的静态配置用 get_spec_transaction_requirements，未知事务编号或动态要求保持未知。版本比较用 compare_modeling_versions(kind=Specs)。升版或切换 ROR 先 prepare_spec_revision，看到使用范围和精确请求后确认 execute_spec_revision，再 reconcile_spec_revision。创建新版本与切换 ROR 是独立计划；结果未知只核实，不重放，人工结案须有最终 MES 审计证据。"),
     ((), "用户询问能力、支持的功能或工具参数时，先调用 get_capabilities，据实际目录回答；按 group 查询领域，按 tool_name 查询参数。不得把 registered 说成现场已验收，不得推荐 disabled 工具。"),
     (('workflow', 'product', 'spec', 'operation'), "建模完整性检查用 check_modeling_integrity，版本比较用 compare_modeling_versions，线性路线模板复制先 preview_workflow_copy，再确认同一计划执行；不支持的复杂配置不能降级丢弃。"),

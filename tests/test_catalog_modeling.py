@@ -630,7 +630,8 @@ def test_role_permissions_write_reads_configuration_without_nested_credentials(m
         'permissions': [{'name': 'Sample', 'permissionType': 1}],
     }))
     assert result['submission_state'] == 'acknowledged'
-    assert result['readback_details_complete'] and not result['verified']
+    assert result['readback_details_complete'] and result['verified']
+    assert result['collection_checks'] == {'Permissions': True}
     assert result['readback']['Permissions'] == [{'Name': 'Sample', 'PermissionType': 1}]
     assert read.await_args.kwargs['params'] == {
         '$select': 'InstanceID,Name,Permissions', '$expand': 'Permissions',
@@ -648,3 +649,59 @@ def test_managed_delete_skips_submission_for_locked_instance(monkeypatch):
     monkeypatch.setattr(catalog, 'request', write)
     assert run(catalog.delete_catalog_item('EmployeeGroups', ID, 'Group'))['submission_state'] == 'not_submitted'
     write.assert_not_awaited()
+
+
+def test_employee_group_verifies_membership_removal_by_original_instance(monkeypatch):
+    name = {'type': 'string'}
+    ref = {'type': 'object', 'properties': {'instanceId': name, 'name': name}}
+    schema = {'type': 'object', 'properties': {'name': name, 'entries-Expanded': {
+        'type': 'array', 'items': {'type': 'object', 'properties': {
+            'key': ref, 'value': ref, 'index': {'type': 'integer'}, 'listItemAction': name,
+        }},
+    }}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/EmployeeGroups/{key}', op, {})))
+    employee_id = '00000000000000de'
+    base = {'InstanceID': ID, 'Name': 'Operators', 'IsFrozen': False, 'InstanceLocked': False}
+    prior = {**base, 'Entries': [{'InstanceId': employee_id, 'Name': 'Operator'}]}
+    after = {**base, 'Entries': []}
+    read = AsyncMock(side_effect=[json.dumps(prior), json.dumps(after)])
+    monkeypatch.setattr(process_context, 'request', read)
+    write = AsyncMock(return_value='✅ PUT succeeded (HTTP 204, empty body).')
+    monkeypatch.setattr(catalog, 'request', write)
+    details = {'entries-Expanded': [{'listItemAction': 'delete', 'key': {'instanceId': employee_id}, 'index': 0}]}
+    result = run(catalog.update_catalog_item('EmployeeGroups', ID, 'Operators', details))
+    assert result['submission_state'] == 'acknowledged' and result['verified']
+    assert result['collection_checks'] == {'Entries': True}
+    assert '$expand' not in read.await_args.kwargs['params']
+    write.assert_awaited_once()
+    read.side_effect = [json.dumps({**prior, 'Entries@odata.nextLink': '/next'})]
+    result = run(catalog.update_catalog_item('EmployeeGroups', ID, 'Operators', details))
+    assert result['submission_state'] == 'not_submitted'
+    write.assert_awaited_once()
+
+
+def test_esig_rules_resolve_meaning_role_and_cosigner(monkeypatch):
+    role = '00000000000000aa'
+    cosigner = '00000000000000bb'
+    lookup = AsyncMock(side_effect=[
+        {'Name': 'Approve', 'InstanceID': ID, 'IsFrozen': False},
+        {'Name': 'Reviewer', 'InstanceID': role, 'IsFrozen': False},
+        {'Name': 'Cosigner', 'InstanceID': cosigner, 'IsFrozen': False},
+    ])
+    monkeypatch.setattr(catalog, '_identity_record', lookup)
+    detail = {'meaning': {'name': 'Approve'}, 'role': {'name': 'Reviewer'}, 'cosignerRole': {'name': 'Cosigner'},
+              'signatureCount': 2, 'verificationMethod': 1}
+    asyncio.run(catalog._check_personnel_references('ESigRequirements', {'name': 'Authorization', 'eSigReqDetails': [detail]}))
+    assert [call.args[0] for call in lookup.await_args_list] == ['ESigMeanings', 'Roles', 'Roles']
+    assert detail['meaning']['instanceId'] == ID and detail['cosignerRole']['instanceId'] == cosigner
+    with pytest.raises(ValueError, match='signatureCount'):
+        catalog._validate_personnel_definition('ESigRequirements', {
+            'eSigReqDetails': [{**detail, 'signatureCount': 0}],
+        }, 'PUT', {})
+
+
+def test_employee_role_change_rejects_other_employee_context():
+    fields = {'name': 'Operator', 'roles': [{'employee': {'name': 'Other'}, 'role': {'name': 'Reviewer'}}]}
+    with pytest.raises(ValueError, match='父对象'):
+        asyncio.run(catalog._check_personnel_references('Employees', fields, {'InstanceID': ID}))
