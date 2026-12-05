@@ -86,10 +86,11 @@ async def verified_evidence(snap, attempt, txn_id):
     proof = await verifier(snap,attempt,txn_id)
     if not (proof.get('request_correlation_verified') and proof.get('recorded_business_effects_verified')):
         raise ValueError('指定事务未通过原生历史核对，继续保留待审占用。')
-    checks, current = await current_evidence(snap,txn_id) if snap.get('complex_version')or event or spc else await current_evidence(snap)
+    requires_txn = snap.get('complex_version') or snap.get('inspection_evidence_version') == 2 or event or spc
+    checks, current = await current_evidence(snap,txn_id) if requires_txn else await current_evidence(snap)
     if not all(checks.values()):
         raise ValueError('当前原对象的状态、数量、路线或任务清理未全部匹配，继续保留待审占用。')
-    repeated=await current_evidence(snap,txn_id) if snap.get('complex_version')or event or spc else await current_evidence(snap)
+    repeated=await current_evidence(snap,txn_id) if requires_txn else await current_evidence(snap)
     if repeated != (checks, current) or await verifier(snap,attempt,txn_id) != proof:
         raise ValueError('审计期间历史或当前证据发生变化，继续保留待审占用。')
     return {'candidate_txn_id': txn_id, 'attempt': attempt, 'history_checks': proof['checks'],

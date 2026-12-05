@@ -416,3 +416,30 @@ def test_failed_lot_cannot_be_completed_as_ok_after_recorded_failure(env):
     assert execute(plan)['state']=='unknown'
     assert 'error' in finish()
     env[2].request.assert_awaited_once()
+def test_batch_disposition_policy_only_prepares_matching_native_outcome(monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+    from tools import quality_lot_execution as execution, quality_plans, quality_lot_scrap
+
+    lot_id = '1234567890abcdef'
+    lot = {'MfgLotId':lot_id, 'MfgLotName':'L', 'LotStatus':1, 'SamplingLotResult':0,
+           'SamplingPassed':False, 'SamplingCompleted':False}
+    task = {'Rejects':0, 'AllowedRejects':1}
+    monkeypatch.setattr(execution,'lot_view',AsyncMock(return_value={'lot':lot,'tasks':[task]}))
+    complete = AsyncMock(return_value='{"state":"ready","action":"ok"}')
+    scrap = AsyncMock(return_value='{"state":"ready","action":"scrap"}')
+    monkeypatch.setattr(quality_plans,'prepare',complete)
+    monkeypatch.setattr(quality_lot_scrap,'prepare_sampling_lot_scrap',scrap)
+    async def prepare():
+        return json.loads(await execution.prepare_sampling_lot_completion('L',failure_action='scrap',failure_reason_name='R'))
+    assert asyncio.run(prepare())['submitted'] is False
+    scrap.assert_not_awaited()
+    task['Rejects']=2
+    assert asyncio.run(prepare())['action']=='scrap'
+    assert scrap.call_args.kwargs['lot_instance_id']==lot_id
+    lot.update(SamplingPassed=True,SamplingCompleted=True)
+    assert asyncio.run(prepare())['action']=='ok'
+    assert complete.call_args.args[0]=='lot_completion'
+    lot['SamplingLotResult']=3
+    assert asyncio.run(prepare())['submitted'] is False

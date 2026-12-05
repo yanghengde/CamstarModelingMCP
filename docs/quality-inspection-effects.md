@@ -78,7 +78,7 @@
 
 旧普通历史快照可能缺少移站选项，只读核对保留其未知，不补造false；它不能据此通过新的提交校验。
 
-现有普通检验候选/载荷匹配没有核实这些原任务变化及内部扣量历史，因此 `find_quality_execution_candidates/reconcile_quality_execution` 对这两种高级计划明确拒绝。需最终原任务及父子事务证据人工review，不自动解锁。
+新全检和测量扣量计划可使用 `reconcile_quality_execution` 核对原生历史，再按同一事务 ID 和原任务使用 `resolve_history` 结案。已有旧快照保留原核对范围。
 
 ## 调用结构示例
 

@@ -655,6 +655,8 @@ async def _execute_quality_transaction(plan_id,plan_digest,credential=None,signa
             binding={}
             fresh=await asyncio.wait_for(build(snap['kind'],snap['arguments'],marker,execution_binding=binding) if protected_approval
                 else build(snap['kind'],snap['arguments'],marker),90)
+            if snap['kind']=='inspection' and 'inspection_evidence_version' not in snap and fresh.get('inspection_evidence_version')==2:
+                fresh.pop('inspection_evidence_version')
             if digest(fresh)!=plan_digest:raise ValueError('质量对象/容器/引用或服务回显已变化，未提交。')
             route=transport(snap)
             if protected_approval:

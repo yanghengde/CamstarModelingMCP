@@ -333,11 +333,12 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "第6部分计数按样本/不良扣量、跨次累计、三组原因累计、单组多原因扣量及扣至零关闭已完成5笔原生父子历史和原任务最终核对。独立关联事件计划/防重及拒绝取证已接入，保留账号设置。",
-      "missing": "最后1个关联事件正向验收被MES权限拒绝13369354阻止；用户将请管理员开通Create Production Event。当前没有事件创建成功证据。全检转换、测量组合、批自动处置及检验内自动事件不在本次已验收范围。",
+      "current": "计数扣量组合已有5笔现场验收。新增失败转全检和测量扣量的原生历史及原任务核对，并可按已核实批结果和明确失败动作准备整批处置。独立关联事件计划及防重已接入。",
+      "missing": "全检、测量组合及按结果准备的整批处置尚待现场写入验收。关联事件既有正向验收被 MES 权限拒绝13369354阻止。检验内自动创建事件及无需确认的整批处置尚未接入。",
       "contracts": [
         "Shopfloor/CollectSamplingData",
         "Shopfloor/CollectLotSamplingData",
+        "Shopfloor/ExecuteSamplingLot",
         "Modeling/SampleTests",
         "Modeling/SamplingPlans",
         "Shopfloor/CreateProductionEvent"
@@ -347,10 +348,11 @@
         "tools/quality_inspection_effects.py",
         "tools/quality_lot_execution.py",
         "tools/quality_inspection_history.py",
+        "tools/quality_transaction_audit.py",
         "tools/quality_inspection_event.py",
         "tools/quality_inspection_event_rejection.py"
       ],
-      "next_step": "管理员确认Create Production Event权限开通后，新计划创建最后1个隔离Event并核对事件历史、容器关联和原检验保持一致；不重放被拒绝计划。见inspection-combinations-completion.md。"
+      "next_step": "用隔离样本核实全检、测量及批处置；有 Create Production Event 权限后用新计划验收关联事件。"
     },
     {
       "id": "G12",

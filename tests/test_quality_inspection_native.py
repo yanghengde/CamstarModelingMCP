@@ -89,3 +89,77 @@ def test_schema_capture_contains_explicit_type_and_count_inputs():
     d=json.loads(Path('tests/fixtures/inspection_input_schema.json').read_text(encoding='utf8'))
     s=d['components']['schemas']['CollectSamplingData']['properties']
     assert s['sampleType']['type']=='integer'and s['samplesTested']['type']=='integer'
+
+
+def test_full_conversion_requires_native_fail_and_original_task(monkeypatch):
+    captured = copy.deepcopy(CAPTURE['reject_groups'])
+    snap = captured['snapshot']
+    snap['inspection_evidence_version'] = 2
+    snap['arguments']['allow_full_inspection'] = True
+    snap['inspection_effects']['context']['full_inspection'] = {'failure_rule_enabled': True, 'stored_inspect_all': False}
+    task = snap['before']['task']
+    task['InspectAllQtyOnFailure'] = True
+    current = captured['current']
+    current['original_task']['InspectAllQtyOnFailure'] = True
+    remaining = int(ih.number(current['container']['Qty']))
+    current['original_task']['TotalSamplesRequired'] = remaining
+    assert remaining != task['TotalSamplesRequired']
+    native = {'HistoryId':snap['target_id'], 'SampleTestId':task['SampleTestId'],
+              'TxnId':captured['root']['TxnId'], 'SamplingStatus':'Fail'}
+    async def sql(query, maximum):
+        return [native] if 'FROM CollectSamplingDataHistory' in query else [current['original_task']]
+    monkeypatch.setattr(ih.q,'sql_rows',sql)
+    monkeypatch.setattr(ih.loss,'record',AsyncMock(return_value=current['container']))
+    assert ih.supported(snap)
+    with pytest.raises(ValueError, match='原生事务'):
+        asyncio.run(ih.current_evidence(snap))
+    checks, evidence = asyncio.run(ih.current_evidence(snap, native['TxnId']))
+    assert all(checks.values()) and evidence['required_samples_changed']
+    native['SamplingStatus'] = 'Pass'
+    assert not all(asyncio.run(ih.current_evidence(snap, native['TxnId']))[0].values())
+    native['SamplingStatus'] = 'Fail'
+    current['original_task']['InspectAllContQty'] = True
+    assert not all(asyncio.run(ih.current_evidence(snap, native['TxnId']))[0].values())
+
+
+def test_measured_history_binds_each_fixed_point_and_keeps_native_quantity_chain():
+    captured = copy.deepcopy(CAPTURE['zero'])
+    snap, evidence = captured['snapshot'], captured['evidence']
+    snap['inspection_evidence_version'] = 2
+    snap['definition']['test']['SampleType'] = 2
+    snap['inspection_effects']['context']['mode'] = 'measured_sample_size_loss'
+    test_id = snap['definition']['test']['InstanceID']
+    point_id = '1234567890abcdef'
+    snap['definition']['points'] = [{'InstanceID':point_id, 'DataType':2, 'LowerLimit':'1', 'UpperLimit':'5'}]
+    point = {'SampleDataPoint':{'InstanceID':point_id}, 'RejectReasonId':'', 'DataType':'2',
+             'DataValue':'3', 'Passed':'true', 'LowerLimit':'1', 'UpperLimit':'5'}
+    requested = {'sampleTest':{'instanceId':test_id}, 'totalSamplesCollected':1, 'rejected':False, 'rejects':0,
+                 'samplingDataPointDetails':[{'sampleDataPoint':{'instanceId':point_id}, 'dataValue':'3', 'passed':True}]}
+    report = {'sample_history':{'SampleTest':{'InstanceID':test_id},'Rejected':'false','Rejects':'0'}, 'points':[point]}
+    num_samples = snap['preview']['samples_this_submission']
+    snap['body']['serviceDetails'] = [copy.deepcopy(requested) for _ in range(num_samples)]
+    evidence['samples'] = [copy.deepcopy(report) for _ in range(num_samples)]
+    snap['preview']['rejects_this_submission'] = 0
+    evidence['summary']['TotalRejects'] = str(snap['before']['task']['Rejects'])
+    evidence['summary']['TotalPassedSamples'] = str(snap['before']['task']['CompletedSamples'] + num_samples -
+                                                        snap['before']['task']['Rejects'])
+    checks = ih.compare(snap,captured['attempt'],captured['root'],evidence)
+    assert ih.supported(snap) and all(checks.values()), checks
+    evidence['samples'][-1]['points'][0]['DataValue'] = '4'
+    assert not ih.compare(snap,captured['attempt'],captured['root'],evidence)['all_measured_samples_and_points']
+
+
+def test_full_inspection_without_loss_rejects_any_unplanned_quantity_history():
+    captured = copy.deepcopy(CAPTURE['reject_groups'])
+    snap, root, evidence = captured['snapshot'], captured['root'], captured['evidence']
+    snap['inspection_evidence_version'] = 2
+    snap['arguments']['allow_full_inspection'] = True
+    snap['inspection_effects']['context'] = {
+        'mode':'full_inspection', 'full_inspection':{'failure_rule_enabled':True,'stored_inspect_all':False}}
+    root['ToQty'] = root['Qty']
+    child = evidence['native']['details'][0]
+    evidence['native'] = {'mainlines':[root], 'details':[], 'summaries':[]}
+    assert ih.supported(snap)
+    assert all(ih.compare(snap,captured['attempt'],root,evidence).values())
+    evidence['native']['details'] = [child]
+    assert not ih.compare(snap,captured['attempt'],root,evidence)['no_quantity_child_or_history']

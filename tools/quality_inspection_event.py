@@ -42,13 +42,16 @@ async def source(args):
         row=db.execute('SELECT digest,payload,state,created,outcome FROM plans WHERE id=?',(key,)).fetchone()
         attempt=db.execute('SELECT attempt_id,started,finished FROM attempts WHERE plan_id=?',(key,)).fetchone()
     snap=p.checked(row,fingerprint)
-    if row[2]!='history_committed'or not attempt or not ih.supported(snap):raise ValueError('仅对已按原生父子历史及原任务核对成功的计数扣量检验创建事件。')
+    if row[2]!='history_committed'or not attempt or not ih.supported(snap):raise ValueError('仅为已按原生历史及原任务核对成功的高级检验准备关联事件。')
     outcome=json.loads(row[4]);audit=outcome.get('history_attestation',{})
     txn=audit.get('candidate_txn_id')
     if not outcome.get('verified_success')or audit.get('action')!='resolve_history'or not q.valid_id(txn):raise ValueError('原检验缺少已核实原生事务证据。')
     attempt=dict(zip(('attempt_id','started','finished'),attempt))
-    proof=await ih.verify(snap,attempt,txn);checks,current=await ih.current_evidence(snap)
-    if not proof.get('recorded_business_effects_verified')or not all(checks.values()):raise ValueError('原检验历史、容器或原任务已不匹配，不能创建关联事件。')
+    proof=await ih.verify(snap,attempt,txn)
+    if not proof.get('recorded_business_effects_verified'):
+        raise ValueError('原检验历史已不匹配，不能创建关联事件。')
+    checks,current=await ih.current_evidence(snap,txn) if snap.get('inspection_evidence_version')==2 else await ih.current_evidence(snap)
+    if not all(checks.values()):raise ValueError('原容器或原任务已不匹配，不能创建关联事件。')
     summary=proof['evidence']['summary']
     if summary['SamplingStatus']!='Fail'or snap['preview']['rejects_this_submission']<1:raise ValueError('仅对MES原生Fail且本次有不良的检验创建事件，不由MCP替代质量判定。')
     root=next(r for r in proof['evidence']['native']['mainlines']if str(r['TxnType'])=='8452')
@@ -261,7 +264,7 @@ async def current_evidence(snap,txn_id):
 async def prepare_inspection_quality_event(inspection_plan_id:str,inspection_plan_digest:str,organization_name:str,
         classification_name:str,subclassification_name:str,priority_level_name:str,brief_description:str,reporter_name:str,
         initiator_name:str,reported_date:str,description:str='')->str:
-    """已核实失败检验的独立关联质量事件计划。原计数扣量检验必须history_committed且原生Fail，本次有不良，当前原任务仍精确匹配。
+    """已核实失败检验的独立关联质量事件计划。原高级检验必须history_committed且原生Fail，本次有不良，当前原任务仍精确匹配。
     明确组织/分类/子分类/优先级/报告人与发现人、带时区报告时间；发生时间取原检验GMT历史。要求自动编号、直接Owner/Role、无流程/检查表/通知/签名要求。
     准备只读，不调用创建预览。确认后一次原生CreateProductionEvent，Submit=true、HoldContainers=false，不打印，不改账号主组织。
     事件保存来源计划摘要/原生汇总/事务标记并原生关联容器；独立事务失败不重做检验、扣量或自动重试。unknown须原计划历史核对。

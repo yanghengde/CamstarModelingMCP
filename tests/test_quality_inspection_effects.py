@@ -253,14 +253,19 @@ def test_transport_cannot_add_client_quantity_or_task_overrides(env,field):
     with pytest.raises(ValueError):p.transport(saved)
 
 
-def test_unknown_does_not_reissue_child_or_follow_replacement_task(env):
+def test_unknown_does_not_reissue_child_or_follow_replacement_task(env,monkeypatch):
     ready=prepare();second=prepare();assert execute(ready)['state']=='unknown'
     assert 'error' in execute(ready) and 'error' in execute(second)
     env['row']['Qty']='7';env['task']['ContainerSampleDataId']=REASON
     out=result(p.inspect_quality_transaction(ready['plan_id'],ready['plan_digest']))
     assert out['current_quantity_record']['Qty']=='7' and out['original_task_id']==TASK and out['current_original_task'] is None
     assert not out['verified_success'] and not out['state_changed'] and not out['retry_allowed']
-    assert 'error' in result(h.find_quality_execution_candidates(ready['plan_id'],ready['plan_digest']))
+    from tools import quality_inspection_history
+    monkeypatch.setattr(quality_inspection_history,'roots',AsyncMock(return_value=([],False)))
+    candidates=result(h.find_quality_execution_candidates(ready['plan_id'],ready['plan_digest']))
+    assert candidates['rows']==[] and not candidates['complete']
+    evidence=result(h.reconcile_quality_execution(ready['plan_id'],ready['plan_digest']))
+    assert evidence['comparison']=='no_records' and not evidence['request_correlation_verified']
     env['client'].request.assert_awaited_once()
 
 

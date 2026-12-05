@@ -39,7 +39,7 @@ def reference(value):
     return {'InstanceID': value} if value else None
 
 
-async def sampling_details(header):
+async def sampling_details(header, *, point_limit=100):
     # C4 batch count histories confirm the inherited parent columns.
     # Other inspection paths still need nonempty onsite evidence.
     summary_id = iid(header['SummaryId'], '汇总历史ID')
@@ -50,12 +50,14 @@ async def sampling_details(header):
                                'd.HistoryId,d.TxnId,d.SampleTestId,d.SampleTestName,d.Rejected,d.Rejects'+join+where+
                                'ORDER BY d.CollectSamplingHistoryDetailId', 51)
     sample_ids = detail_rows(samples, 50, {summary_id}, header)
-    points = await q.sql_rows('SELECT TOP 101 p.CollectSamplingTestDtlHistorId AS InstanceID,p.HistoryDetailsId AS ParentId,'
+    if type(point_limit) is not int or not 1 <= point_limit <= 1000:
+        raise ValueError('检验点历史读取上限无效。')
+    points = await q.sql_rows(f'SELECT TOP {point_limit+1} p.CollectSamplingTestDtlHistorId AS InstanceID,p.HistoryDetailsId AS ParentId,'
                               'p.HistoryId,p.TxnId,p.SampleDataPointId,p.DataType,p.DataValue,p.Passed,p.LowerLimit,p.UpperLimit,'
                               'p.RejectReasonId,p.EnteredQty'+join+
                               'INNER JOIN CollectSamplingTestDtlHistory p ON p.HistoryDetailsId=d.CollectSamplingHistoryDetailId '
-                              'AND p.TxnId=d.TxnId AND p.HistoryId=d.HistoryId '+where+'ORDER BY p.CollectSamplingTestDtlHistorId', 101)
-    detail_rows(points, 100, sample_ids, header)
+                              'AND p.TxnId=d.TxnId AND p.HistoryId=d.HistoryId '+where+'ORDER BY p.CollectSamplingTestDtlHistorId', point_limit+1)
+    detail_rows(points, point_limit, sample_ids, header)
     if not samples:
         raise ValueError('没有可关联的样本明细；父键映射尚待非空现场验证，不能将空结果当完整。')
     grouped = []

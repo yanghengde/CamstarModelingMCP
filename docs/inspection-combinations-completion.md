@@ -55,3 +55,9 @@
 8030已更新为本轮源码。通过真实HTTP MCP initialize、tools/list及只读tools/call验证：333个工具，新 `prepare_inspection_quality_event` 已加载且输入禁止额外字段；外部初始化引导和权限限制可见。S/R/M/Z库存分别8/7/7/0，原检验累计分别2/6/4/3、拒收0/3/3/0，Z为Closed；来源计划仍history_committed，权限拒绝原记录保留。Employee.PrimaryOrganization仍为空，未改变账号设置。运行验证业务写入0。
 
 本地原始结果位于 `tmp/l6-final-relevant.xml`、`tmp/l6-offline-network.json`、`tmp/l6-runtime-verification.json`。等待管理员确认权限开通后继续最后1个事件；当前进度停在此明确的外部前置条件。
+## 全检、测量及整批处置扩展
+
+- 单容器失败转全检沿用 `prepare_container_inspection(allow_full_inspection=true)`。结合唯一原生检验历史的 Fail 结果、原任务 ID、累计计数及转换后的要求数核实。全检与扣量组合按 MES 扣量后数量核对，并保留原全检配置标志。
+- 测量按样本数扣量沿用 `allow_automatic_quantity_loss=true`。新计划支持核对每个样本的固定检验点、实测值、限值、原生内部扣量历史和原任务累计。按样本行数核对扣量，保留重复样本数量。
+- 整批处置使用 `prepare_sampling_lot_completion`。默认准备 MES 已完成且通过的 OK 计划。明确提供 `failure_action="rework"` 或 `"scrap"` 及对应 `failure_reason_name` 后，MES 已判未通过且任务确有拒收超阈值时，可选择对应原生处置计划。实际提交仍经单次确认，继续沿用既有返工或报废前置核对。
+- 本次已核对现场接口和持久字段。当前部署未查到全检规则任务或测量点历史，新增组合尚待现场写入验收。关联事件权限没有新的正向证据，待具备 `Create Production Event` 权限后用新计划验证。

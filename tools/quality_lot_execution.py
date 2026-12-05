@@ -1,6 +1,6 @@
 """Lot sampling collection and guarded execution of an already-passed lot."""
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from pydantic import Field,StrictInt
 from tools import mcp,quality as reads,quality_inspection as inspection,quality_lots as lots
 from tools.quality_definitions import resources
@@ -234,10 +234,35 @@ async def build_completion(args,marker):
 
 
 @mcp.tool
-async def prepare_sampling_lot_completion(lot_name:str,lot_instance_id:str|None=None,comments:str='')->str:
-    """只准备MES已明确采样完成且通过的抽样批OK结果执行，ExecuteSamplingLot结果码固定1。完整核对最多50成员/50任务及服务回显成员集合；拒绝不完整、冻结、层级容器或既有处置，不把本地计数当MES通过标志。不设置放行/签名/流程覆盖字段，不支持返工2或报废3。操作影响整批，确认后execute_quality_transaction单次提交，结果先unknown，实际后续影响仍待现场验收。"""
+async def prepare_sampling_lot_completion(lot_name:str,lot_instance_id:str|None=None,comments:str='',
+        failure_action:Literal['hold','rework','scrap']='hold',failure_reason_name:str|None=None,
+        expected_path_name:str|None=None)->str:
+    """根据MES批通过状态准备整批处置。默认只准备已完成且通过的OK计划。明确 failure_action=rework 或 scrap 及对应原因后，可为MES未通过且有超阈值拒收证据的批选择原生返工或报废。仅准备计划，确认后单次提交。"""
     from tools import quality_plans as plans
-    return await plans.prepare('lot_completion',dict(lot_name=lot_name,lot_instance_id=lot_instance_id,comments=comments))
+    args = dict(lot_name=lot_name,lot_instance_id=lot_instance_id,comments=comments)
+    if failure_action == 'hold' and failure_reason_name is None and expected_path_name is None:
+        return await plans.prepare('lot_completion',args)
+    try:
+        if (failure_action not in ('rework','scrap') or not isinstance(failure_reason_name,str)
+                or not failure_reason_name.strip() or failure_action=='scrap' and expected_path_name is not None):
+            raise ValueError('批失败处置须明确返工或报废及对应原因。仅返工可指定预期路径。')
+        view=await lot_view(lot_name,lot_instance_id)
+        lot=view['lot']
+        if lot['LotStatus']!=1 or lot['SamplingLotResult'] not in (None,0):
+            raise ValueError('抽样批非活动或已有处置。')
+        args.update(lot_name=lot['MfgLotName'],lot_instance_id=lot['MfgLotId'])
+        if lot['SamplingPassed'] is True and lot['SamplingCompleted'] is True:
+            return await plans.prepare('lot_completion',args)
+        if lot['SamplingPassed'] is not False or not any(t['Rejects']>t['AllowedRejects'] for t in view['tasks']):
+            raise ValueError('批尚无可核实的MES通过结果或失败超阈值证据，未生成处置计划。')
+        if failure_action=='scrap':
+            from tools.quality_lot_scrap import prepare_sampling_lot_scrap
+            return await prepare_sampling_lot_scrap(**args,loss_reason_name=failure_reason_name)
+        from tools.quality_lot_rework import prepare_sampling_lot_rework
+        return await prepare_sampling_lot_rework(**args,rework_reason_name=failure_reason_name,
+                                                 expected_path_name=expected_path_name)
+    except (ValueError,TypeError,KeyError,AttributeError) as error:
+        return reads.encode({'submitted':False,'error':str(error)})
 
 
 @mcp.tool
