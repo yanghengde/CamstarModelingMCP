@@ -24,7 +24,7 @@
 | 2 | `Setups`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs`。日期、周期和吞吐保养清单支持展开及增量提交。`SetupAccesses` 支持创建未绑定定义和维护描述与备注。 |
 | 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies`。支持展开组成员、载具状态原因和工装计划明细，组成员及状态原因可增量提交。 |
 | 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。支持展开并回读发运目的地组成员及标签字段。 |
-| 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses` 支持展开和回读路线步骤或工序覆盖项。`ProductionProcesses` 目录入口已注册，现场列表返回 HTTP 400，依赖名称查询的创建和升版尚未通过验证。 |
+| 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses` 共用独立目录维护和升版入口。已接入明细增量、引用校验和实例回读。生产过程仍受现场查询错误及原生维护权限限制。 |
 | 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。可展开检查表条目、响应、模板规则和培训组成员，响应集支持增量提交。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 可独立建档、查询、修改和删除。配置项包括员工角色、组成员、角色权限、电子签名规则、现场默认工艺与开工原因等。 |
 | 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`。客户联系人、供应商物料和订单类型发料条件支持明细展开和增量提交。 |
 
@@ -48,3 +48,15 @@
 创建时传 `name`、`revision`、`executionMode` 和基本明细集合。单条作业指导明细填写 `sequence` 和固定版本 `taskList`。新增任务填写 `name`、`sequence`、`taskType` 和 `minIterations`，字段含义通过 `get_catalog_contract` 查阅。局部修改使用 `tasks-Expanded` 或 `eProcedureDetails-Expanded`，修改或删除已有行须提供行键或索引。用 `detail_fields` 可读取 `EProcedureVariantDetails` 或 `VariantTasks`。现有原生变体引用可按现场契约维护，变体定义创建仍待确认独立契约。
 
 现场 Swagger 已核对四类实体的目录、详情、计数、选择值、创建、更新、升版和删除路由。只读查询接受明细展开，但当前账号看不到可用于写入验收的现有样本。
+
+### 排程路线、ERP 路线、工序清单与生产过程
+
+| 目录实体 | 写入明细 | 读取明细 |
+|---|---|---|
+| `SchedulingRoutes`、`ERPRoutes` | `routeSteps` 或 `routeSteps-Expanded`。新增步骤须有唯一名称，`sequence` 保留字符串格式。可关联已解析的 Product。 | `RouteSteps` |
+| `BillOfProcesses` | `billOfProcessOverrides` 或 `billOfProcessOverrides-Expanded`。新增覆盖项须提供名称与 Spec 引用。作业指导、换型、文档和资源组引用按各自目录查询。 | `BillOfProcessOverrides` |
+| `ProductionProcesses` | `eProcedureDetails` 或 `eProcedureDetails-Expanded`。每条明细提供序号和任务清单引用，也可维护原生变体引用。 | `EProcedureDetails` |
+
+每类对象都通过 `get_catalog_contract` 查现场路径与写入契约，用 `list_catalog_items`、`get_catalog_item` 和 `count_catalog_items` 读取。使用 `create_catalog_item`、`update_catalog_item`、`revise_catalog_item` 和 `delete_catalog_item` 维护。版本化关联可传固定版本或明确使用 `useROR=true`，工具会按相应语义查询引用。更新或升版后回读原实例或目标版本。确认回执与核对业务字段分别记录。
+
+当前账号能查询排程路线、ERP 路线与工序清单，三者均未返回可见实例。生产过程列表和计数返回 2424886，MES 对 `ProductionProcessBase.Name` 拒绝查询。按 ID 的原生维护读取另返回 13369354。没有找到可用的同实体读取路由，名称查重失败时不会继续提交创建或升版。写入尚未在现场 MES 验收。

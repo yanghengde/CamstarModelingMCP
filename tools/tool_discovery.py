@@ -217,7 +217,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'get_catalog_item': '用 include_details 展开作业指导、任务、保养清单、工装组、标签、路线步骤、质量模板及订单参考资料。管理目录可用 detail_fields 读取角色成员、权限、签名明细和现场默认配置。',
         'update_catalog_item': '按实际 ID 和名称维护目录。员工角色、组成员、权限、签名规则及现场默认配置支持按实体修改，冻结或锁定时拒绝。集合写入后回读供核对。',
         'create_catalog_item': '按现场 Swagger 创建主数据，覆盖人员、权限、签名定义及现场设置。使用 get_catalog_contract 查看各实体字段。',
-        'revise_catalog_item': '支持 ElectronicProcedures、TaskLists、MfgOrderProcedures 和 MfgOrderTaskLists 独立升版或切换当前版本。编辑明细用 update_catalog_item，执行工单任务使用工单事务工具。',
+        'revise_catalog_item': '支持作业指导、任务清单、排程路线、ERP 路线、工序清单和生产过程升版或切换当前版本。编辑现有版本的明细用 update_catalog_item。',
         'delete_catalog_item': '按 ID、预期名称及版本删除明确的目录实例。管理类对象核对冻结和锁定状态，提交后查验原 ID。',
         'prepare_resource_maintenance_completion': '仅限已激活且无检查表、采集、文档或特定签名要求的保养。共用资源事务执行和原生核实。现场写入待验收。',
         'delete_uom': '按单位ID和原名称复核冻结、锁定状态，删除后按原ID回查。MES校验引用，跨资料影响检查和现场删除验收待补。',

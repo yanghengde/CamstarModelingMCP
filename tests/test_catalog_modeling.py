@@ -296,6 +296,75 @@ def test_procedure_write_timeout_is_unknown_without_second_submission(monkeypatc
     write.assert_awaited_once()
 
 
+@pytest.mark.parametrize('entity', ['SchedulingRoutes', 'ERPRoutes'])
+def test_routing_update_preserves_route_step_sequence_and_binds_product(monkeypatch, entity):
+    string = {'type': 'string'}
+    reference = {'type': 'object', 'properties': {'name': string, 'revision': string}}
+    line = {'type': 'object', 'required': ['name'], 'properties': {'name': string, 'sequence': string}}
+    schema = {'type': 'object', 'properties': {
+        'product': reference, 'routeSteps': {'type': 'array', 'items': {'$ref': '#/components/schemas/Step'}},
+        'routeSteps-Expanded': {'type': 'array', 'items': {'type': 'object', 'properties': {
+            'listItemAction': string, 'value': {'$ref': '#/components/schemas/Step'},
+        }}},
+    }}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract',
+                        AsyncMock(return_value=('PUT', f'/api/{entity}/{{key}}', op, {'Step': line})))
+    target = {'Name': 'Route', 'Revision': 'A', 'InstanceID': ID}
+    product_id = '1234567890abcdef'
+    resolve = AsyncMock(side_effect=[target, {'Name': 'Product', 'Revision': 'B', 'InstanceID': product_id}])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    changes = [{'listItemAction': 'add', 'value': {'name': 'Assembly', 'sequence': '0010'}}]
+    fields = {'product': {'name': 'Product', 'revision': 'B'}, 'routeSteps-Expanded': changes}
+    run(catalog.update_catalog_item(entity, ID, 'Route', fields, 'A'))
+    assert resolve.await_args.args == ('Products', {'Name': 'Product', 'Revision': 'B'})
+    assert submit.await_args.args[2] == f'/api/{entity}/{ID}'
+    body = submit.await_args.args[3]
+    assert body['routeSteps-Expanded'] == changes
+    assert body['product'] == {'name': 'Product', 'revision': 'B', 'instanceId': product_id, 'useROR': False}
+    error = run(catalog.update_catalog_item(entity, ID, 'Route', {**fields, 'routeSteps-Expanded': [
+        {'listItemAction': 'add', 'value': {'sequence': '0020'}},
+    ]}, 'A'))
+    assert error['submission_state'] == 'not_submitted'
+    submit.assert_awaited_once()
+
+
+def test_bill_of_process_resolves_spec_and_preserves_explicit_ror(monkeypatch):
+    resolve = AsyncMock(side_effect=[
+        {'Name': 'Fabricate', 'Revision': 'A', 'InstanceID': ID},
+        {'Name': 'Guide', 'Revision': 'B', 'InstanceID': '1234567890abcdef'},
+    ])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    row = {'name': 'Override', 'spec': {'name': 'Fabricate', 'revision': 'A'},
+           'electronicProcedure': {'name': 'Guide', 'useROR': True}}
+    asyncio.run(catalog._check_catalog_references('BillOfProcesses', {'billOfProcessOverrides': [row]}))
+    assert row['spec'] == {'name': 'Fabricate', 'revision': 'A', 'instanceId': ID, 'useROR': False}
+    assert row['electronicProcedure'] == {'name': 'Guide', 'useROR': True}
+    assert [call.args[0] for call in resolve.await_args_list] == ['Specs', 'ElectronicProcedures']
+
+
+def test_production_process_preserves_native_list_failure_and_does_not_submit(monkeypatch):
+    string = {'type': 'string'}
+    schema = {'type': 'object', 'required': ['name', 'revision', 'executionMode', 'eProcedureDetails'],
+              'properties': {'name': string, 'revision': string, 'executionMode': {'type': 'integer'},
+                             'eProcedureDetails': {'type': 'array', 'items': {'type': 'object'}}}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('POST', '/api/ProductionProcesses', op, {})))
+    read = AsyncMock(return_value='❌ HTTP 400 Error\nNon-persistent field Name of CDO ProductionProcessBase')
+    monkeypatch.setattr(process_context, 'request', read)
+    submit = AsyncMock()
+    monkeypatch.setattr(catalog, '_submit', submit)
+    listed = run(catalog.list_catalog_items('ProductionProcesses'))
+    assert listed['complete'] is False and 'rows' not in listed
+    result = run(catalog.create_catalog_item('ProductionProcesses', {
+        'name': 'Process', 'revision': 'A', 'executionMode': 1, 'eProcedureDetails': [],
+    }))
+    assert result['submission_state'] == 'not_submitted' and 'ProductionProcessBase' in result['error']
+    submit.assert_not_awaited()
+
+
 def test_identity_catalog_projects_server_rows_and_blocks_sensitive_fields(monkeypatch):
     row = {'Name': 'Operator', 'InstanceID': ID, 'Password': 'not-for-display'}
     read = AsyncMock(side_effect=[json.dumps({'value': [row]}), json.dumps(row)])

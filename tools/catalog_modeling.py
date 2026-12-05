@@ -104,6 +104,16 @@ INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderPro
                        'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
 WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
+ROUTING_ENTITIES = frozenset(get_args(RoutingCatalog))
+ROUTING_DETAILS = {
+    'SchedulingRoutes': 'routeSteps', 'ERPRoutes': 'routeSteps',
+    'BillOfProcesses': 'billOfProcessOverrides', 'ProductionProcesses': 'eProcedureDetails',
+}
+PROCESS_OVERRIDE_REFERENCES = {
+    'spec': 'Specs', 'electronicProcedure': 'ElectronicProcedures', 'recipeFile': 'Documents',
+    'setup': 'Setups', 'documentSet': 'DocumentSets', 'resourceGroup': 'ResourceGroups',
+    'trainingReqGroup': 'TrainingReqGroups',
+}
 DELTA_COLLECTIONS = {
     **{entity: tuple(fields) for entity, fields in IDENTITY_COLLECTIONS.items()},
     'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
@@ -112,7 +122,7 @@ DELTA_COLLECTIONS = {
     'MfgOrderProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'TaskLists': ('tasks', 'variantTasks'), 'MfgOrderTaskLists': ('tasks', 'variantTasks'),
     'DateReqs': ('checklist',), 'RecurringDateReqs': ('checklist',), 'ThruputReqs': ('checklist',),
-    'ProductionProcesses': ('eProcedureDetails',), 'BillOfProcesses': ('billOfProcessOverrides',),
+    'ProductionProcesses': ('eProcedureDetails', 'eProcedureVariantDetails'), 'BillOfProcesses': ('billOfProcessOverrides',),
     'ChecklistTemplates': ('checklistEntries',),
     'CarrierGroups': ('entries', 'groups'), 'ToolPlans': ('details',),
     'CarrierStatusCodes': ('statusReasons',), 'ToolGroups': ('entries', 'groups'), 'ScaleGroups': ('entries', 'groups'),
@@ -126,8 +136,9 @@ DELTA_COLLECTIONS = {
 }
 DETAIL_COLLECTIONS = {
     entity: {field: field[0].upper() + field[1:] for field in fields}
-    for entity, fields in DELTA_COLLECTIONS.items() if entity not in IDENTITY_ENTITIES and entity != 'ProductionProcesses'
+    for entity, fields in DELTA_COLLECTIONS.items() if entity not in IDENTITY_ENTITIES
 }
+DETAIL_COLLECTIONS['ProductionProcesses'].pop('eProcedureVariantDetails')
 DETAIL_COLLECTIONS['SalesOrders'] = {'containers': 'Containers'}
 ROUTES = {
     'list': ('GET', ''), 'get': ('GET', '/{key}'), 'count': ('GET', '/$count'),
@@ -312,8 +323,14 @@ def _body(entity, fields, contract, *, require_fields=False):
     for collection in collections:
         if collection in payload and collection + '-Expanded' in payload:
             raise ValueError(f'{collection} 请明确使用一种表示方式。')
-    if entity in WORK_INSTRUCTION_ENTITIES:
-        _validate_work_instruction_details(entity, payload, method, schema, schemas)
+    if entity in WORK_INSTRUCTION_ENTITIES and not path.endswith('/RequestSelectionValues'):
+        _validate_execution_mode(payload)
+        collection = 'eProcedureDetails' if entity in PROCEDURE_TASK_LIST else 'tasks'
+        _validate_catalog_detail_rows(collection, payload, method, schema, schemas, max_rows=100)
+    elif entity in ROUTING_ENTITIES and not path.endswith('/RequestSelectionValues'):
+        if entity == 'ProductionProcesses':
+            _validate_execution_mode(payload)
+        _validate_catalog_detail_rows(ROUTING_DETAILS[entity], payload, method, schema, schemas)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         for collection in collections:
@@ -336,16 +353,18 @@ def _nonempty(value, field):
     return value
 
 
-def _validate_work_instruction_details(entity, payload, method, schema, schemas):
+def _validate_execution_mode(payload):
     if 'executionMode' in payload and payload['executionMode'] not in (1, 2):
         raise ValueError('executionMode 须为 1（顺序执行）或 2（非顺序执行）。')
-    collection = 'eProcedureDetails' if entity in PROCEDURE_TASK_LIST else 'tasks'
+
+
+def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, *, max_rows=None):
     item_ref = schema.get('properties', {}).get(collection, {}).get('items', {}).get('$ref', '')
     required = set(schemas.get(item_ref.rsplit('/', 1)[-1], {}).get('required', ()))
     rows = payload.get(collection) or []
     deltas = payload.get(collection + '-Expanded') or []
-    if len(rows) + len(deltas) > 100:
-        raise ValueError('一次最多维护 100 条作业指导或任务明细。')
+    if max_rows is not None and len(rows) + len(deltas) > max_rows:
+        raise ValueError(f'{collection} 每次最多维护 {max_rows} 条明细。')
     additions = list(rows)
     for delta in deltas:
         if not isinstance(delta, dict):
@@ -361,18 +380,18 @@ def _validate_work_instruction_details(entity, payload, method, schema, schemas)
             raise ValueError(f'{collection} 的 change 须提供变更字段。')
         elif action == 'delete' and delta.get('value') is not None:
             raise ValueError(f'{collection} 的 delete 只接受行定位信息。')
-    task_names = set()
+    row_names = set()
     for row in additions:
         if not isinstance(row, dict) or not row:
             raise ValueError(f'{collection} 新增行须填写业务字段。')
         missing = required - {key for key, value in row.items() if value is not None}
         if missing:
             raise ValueError(f'{collection} 新增行缺少 ' + ', '.join(sorted(missing)))
-        if collection == 'tasks' and 'name' in row:
-            task_name = _nonempty(row['name'], '任务名称').casefold()
-            if task_name in task_names:
-                raise ValueError('同一次提交中新增的任务名称不能重复。')
-            task_names.add(task_name)
+        if 'name' in required:
+            name = _nonempty(row['name'], '明细名称').casefold()
+            if name in row_names:
+                raise ValueError(f'{collection} 同一次提交中新增的明细名称不能重复。')
+            row_names.add(name)
 
 
 async def _check_procedure_task_lists(entity, payload, target=None):
@@ -427,6 +446,57 @@ async def bind_modeling_procedures(payload, entity, references):
         payload[field] = await resolve_fixed_procedure_reference(ctx, entity, ref)
 
 
+async def _check_catalog_references(entity, payload, target=None):
+    if entity not in ROUTING_ENTITIES:
+        await _check_procedure_task_lists(entity, payload, target)
+        return
+    collection = ROUTING_DETAILS[entity]
+    rows = list(payload.get(collection) or ())
+    rows.extend(delta['value'] for delta in payload.get(collection + '-Expanded') or () if delta.get('value'))
+    if entity in ('SchedulingRoutes', 'ERPRoutes'):
+        references = [(payload, 'product', 'Products')]
+    elif entity == 'BillOfProcesses':
+        references = [(row, field, catalog) for row in rows for field, catalog in PROCESS_OVERRIDE_REFERENCES.items()]
+    else:
+        process_lists = {'TaskList': 'TaskLists', 'MfgOrderTaskList': 'MfgOrderTaskLists', 'RecipeList': 'RecipeLists'}
+        references = [
+            (row, 'taskList', process_lists.get(row['taskList'].get('cdoTypeName'), 'ProcessLists'))
+            for row in rows if isinstance(row.get('taskList'), dict)
+        ]
+    supplied = [(row, field, catalog) for row, field, catalog in references if row.get(field) is not None]
+    ctx = ReadContext(2 * len(supplied))
+    for row, field, catalog in supplied:
+        row[field] = await _resolve_routing_reference(ctx, catalog, row[field])
+
+
+async def _resolve_routing_reference(ctx, entity, ref):
+    name, revision, instance_id = ref.get('name'), ref.get('revision'), ref.get('instanceId')
+    use_ror = ref.get('useROR') is True
+    if name is not None:
+        _nonempty(name, '引用名称')
+    if instance_id is not None:
+        identifier(instance_id)
+    revisioned = entity in REVISIONED or entity in ('Specs', 'ProcessLists')
+    if use_ror:
+        if not revisioned or not name or instance_id is not None or revision is not None:
+            raise ValueError(f'{entity} 的当前版本引用须使用 name 和 useROR=true。')
+        current = await ctx.resolve(entity, {'Name': name, 'UseROR': True})
+        if current.get('IsFrozen') is True:
+            raise ValueError(f'{entity} 引用的当前版本已冻结。')
+        return ref
+    if revision is not None:
+        _nonempty(revision, '引用版本')
+    if not instance_id and (not name or revisioned and not revision):
+        raise ValueError(f'{entity} 引用须提供实际 ID 或明确的名称与版本。')
+    item = await ctx.resolve(entity, reference(name or '', instance_id, revision), revisioned=revisioned)
+    if item.get('IsFrozen') is True:
+        raise ValueError(f'{entity} 引用的对象已冻结。')
+    verified = {**ref, 'name': item['Name'], 'instanceId': identifier(item['InstanceID'])}
+    if revisioned:
+        verified.update(revision=_nonempty(item.get('Revision'), '引用版本'), useROR=False)
+    return verified
+
+
 async def _find(entity, name, revision=None):
     filters = ["Name eq '" + name.replace("'", "''") + "'"]
     if revision is not None:
@@ -468,14 +538,14 @@ async def _expand_catalog_details(ctx, entity, base, fields):
 async def _submit(entity, method, path, body, *, instance_id=None, name=None, revision=None):
     response = await request(method, path, body=body, response_formatter=raw_json)
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
-    work_instruction = entity in WORK_INSTRUCTION_ENTITIES
+    verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
     if response.startswith(('❌', 'Error')):
-        if entity in IDENTITY_ENTITIES or work_instruction:
+        if entity in IDENTITY_ENTITIES or verifies_revision:
             result.update(submission_state='unknown', readback_required=True)
         return raw_json(result)
-    if work_instruction:
+    if verifies_revision:
         try:
             data = json.loads(response)
         except ValueError:
@@ -490,6 +560,8 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
         if method == 'DELETE':
             readback = await request('GET', path, response_formatter=raw_json)
             result['original_instance_missing'] = readback.startswith('❌ HTTP 404 Error\n')
+            if verifies_revision and not result['original_instance_missing']:
+                result['readback_required'] = True
         else:
             ref = {'InstanceID': instance_id} if instance_id else {'Name': name}
             if revision is not None:
@@ -503,10 +575,11 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
             if details:
                 result['readback'] = await _expand_catalog_details(ctx, entity, result['readback'], details)
                 result['readback_details_complete'] = not _has_next_link(result['readback'])
-            if work_instruction:
+            if verifies_revision:
                 result['instance_id'] = result['readback']['InstanceID']
                 fields = {'name': 'Name', 'revision': 'Revision', 'executionMode': 'ExecutionMode',
-                          'isRevOfRcd': 'IsRevOfRcd', 'prerequisiteTaskList': 'PrerequisiteTaskList'}
+                          'isRevOfRcd': 'IsRevOfRcd', 'prerequisiteTaskList': 'PrerequisiteTaskList',
+                          'product': 'Product'}
                 checks = {field: field in result['readback'] and _catalog_value_matches(result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
                 if checks:
@@ -515,7 +588,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                         result['readback_required'] = True
     except ValueError as exc:
         result['readback_error'] = str(exc)
-        if work_instruction:
+        if verifies_revision:
             result['readback_required'] = True
     return raw_json(result)
 
@@ -693,7 +766,7 @@ async def create_catalog_item(entity: WritableCatalogEntity, fields: dict) -> st
         body = _body(entity, fields, contract, require_fields=True)
         name = _nonempty(_value(body, 'name'), 'name')
         revision = _nonempty(_value(body, 'revision'), 'revision') if entity in REVISIONED else None
-        await _check_procedure_task_lists(entity, body)
+        await _check_catalog_references(entity, body)
         if await _find(entity, name):
             raise ValueError('目标名称已存在，请查询现有对象或使用显式升版。')
         method, path, _, _ = contract
@@ -718,7 +791,7 @@ async def update_catalog_item(
         target = await _target(entity, instance_id, expected_name, expected_revision)
         if any(key.casefold() in {'revision', 'isrevofrcd'} for key in body):
             raise ValueError('升版或 ROR 切换请使用 revise_catalog_item。')
-        await _check_procedure_task_lists(entity, body, target)
+        await _check_catalog_references(entity, body, target)
         if any(key.casefold() == 'name' for key in body):
             new_name = _nonempty(_value(body, 'name'), 'name')
             if new_name != target['Name'] and await _find(entity, new_name):
@@ -769,7 +842,7 @@ async def revise_catalog_item(
                 await resolve_route_references(ReadContext(), body)
             else:
                 body = _body(entity, payload, contract, require_fields=True)
-            await _check_procedure_task_lists(entity, body)
+            await _check_catalog_references(entity, body)
             if await _find(entity, name, revision):
                 raise ValueError('目标版本已存在。')
             method, path, _, _ = contract
