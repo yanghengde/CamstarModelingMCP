@@ -35,7 +35,8 @@ async def receipt(payload):
         snap = payload['snapshot']; body = snap['body']; line = body['serviceDetails'][0]
         reconstructed = build_quantity_issue({'status': 'matched', 'complete': True, 'data': {
             'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}}, snap['arguments']['qty'],
-            snap.get('difference_reason'), snap.get('return_evidence'))
+            snap.get('difference_reason'), snap.get('return_evidence'), qty2=snap['arguments'].get('qty2'),
+            substitution=snap.get('substitution'))
         if reconstructed != body:
             raise ValueError('Stored request is outside the validated narrow mode-5 contract.')
         target = identifier(body['container']['instanceId'])
@@ -51,9 +52,14 @@ async def receipt(payload):
                 or len(body['serviceDetails']) != 1 or len(line['actuals']) != 1):
             raise ValueError('Receipt supports only single-line, single-actual mode 5.')
         qty = number(line['actualQtyIssued'])
+        qty2 = number(line['actualQty2Issued'])
+        unit2 = identifier(line['uom2']['instanceId']) if qty2 else None
+        planned_actual = line['actuals'][0]
+        actual_product = identifier(planned_actual['product']['instanceId'])
+        substitute_reason = identifier(planned_actual['substitutionReason']['instanceId']) if snap.get('substitution') else None
         reason = identifier(line['issueDifferenceReason']['instanceId']) if line.get('issueDifferenceReason') else None
-        if qty <= 0 or number(line['actualQty2Issued']) != 0:
-            raise ValueError('Receipt supports positive primary and zero secondary quantity only.')
+        if qty <= 0:
+            raise ValueError('Receipt requires a positive primary quantity.')
 
         async def one(label, query):
             raw = await request('POST', '/api/AdHoc', base_url=CAMSTAR_QUERY_BASE_URL,
@@ -66,25 +72,28 @@ async def receipt(payload):
 
         main = await one('HistoryMainline',
             'SELECT TOP 2 HistoryMainlineId,TxnId,ContainerId,TxnTypeName,SpecId,OperationId,Comments '
+            + (',ReversalStatus ' if unit2 or substitute_reason else '') +
             f"FROM HistoryMainline WHERE ContainerId='{target}' AND Comments='{marker}'")
         main_id, txn = identifier(main.get('HistoryMainlineId')), identifier(main.get('TxnId'))
         if (main.get('ContainerId') != target or main.get('Comments') != marker
                 or main.get('TxnTypeName') != 'ComponentIssue' or main.get('SpecId') != spec
-                or main.get('OperationId') != operation):
+                or main.get('OperationId') != operation
+                or (unit2 or substitute_reason) and number(main.get('ReversalStatus')) != 1):
             raise ValueError('Mainline marker/type/container/spec/operation mismatch.')
         detail = await one('IssueHistoryDetail',
             'SELECT TOP 2 IssueHistoryDetailId,ComponentIssueHistoryId,TxnId,IntegrationTxnId,HistoryId,'
             'ProductMaterialListItemId,ProductId,IssueControl,UOMId,QtyRequired,Qty2Required,ActualQtyIssued,ActualQty2Issued '
-            + (',IssueDifferenceReasonId ' if reason else '') +
+            + (',IssueDifferenceReasonId ' if reason else '') + (',UOM2Id ' if unit2 else '') +
             f"FROM IssueHistoryDetail WHERE TxnId='{txn}'")
         detail_id = identifier(detail.get('IssueHistoryDetailId'))
         header_id = identifier(detail.get('ComponentIssueHistoryId'))
         if (detail.get('TxnId') != txn or detail.get('IntegrationTxnId') != main_id or detail.get('HistoryId') != target
                 or detail.get('ProductMaterialListItemId') != material or detail.get('ProductId') != product
                 or detail.get('UOMId') != unit or number(detail.get('IssueControl')) != 5
-                or number(detail.get('ActualQtyIssued')) != qty or number(detail.get('ActualQty2Issued')) != 0
+                or number(detail.get('ActualQtyIssued')) != qty or number(detail.get('ActualQty2Issued')) != qty2
                 or number(detail.get('QtyRequired')) != number(line['qtyRequired'])
-                or number(detail.get('Qty2Required')) != 0):
+                or number(detail.get('Qty2Required')) != number(line.get('qty2Required', 0))
+                or unit2 and detail.get('UOM2Id') != unit2):
             raise ValueError('Demand line/transaction/unit/product/quantity history mismatch.')
         if reason is not None and detail.get('IssueDifferenceReasonId') != reason:
             raise ValueError('Requirement history difference reason does not match the selected reason.')
@@ -98,18 +107,20 @@ async def receipt(payload):
         actual = await one('IssueActualsHistory',
             'SELECT TOP 2 IssueActualsHistoryId,IssueHistoryDetailId,TxnId,HistoryId,ToContainerId,ProductId,'
             'Qty,Qty2,FromContainerId,FromLot,FromStockPoint '
-            + (',IssueDifferenceReasonId ' if reason else '') +
+            + (',IssueDifferenceReasonId ' if reason else '') + (',SubstitutionReasonId ' if substitute_reason else '') +
             f"FROM IssueActualsHistory WHERE TxnId='{txn}'")
         actual_id = identifier(actual.get('IssueActualsHistoryId'))
         if (actual.get('IssueHistoryDetailId') != detail_id or actual.get('TxnId') != txn
                 or actual.get('HistoryId') != target or actual.get('ToContainerId') != target
-                or actual.get('ProductId') != product or number(actual.get('Qty')) != qty
-                or number(actual.get('Qty2')) != 0
+                or actual.get('ProductId') != actual_product or number(actual.get('Qty')) != qty
+                or number(actual.get('Qty2')) != qty2
                 or any(key not in actual or actual[key] not in ('', None)
                        for key in ('FromContainerId', 'FromLot', 'FromStockPoint'))):
             raise ValueError('Actual issue identity/quantity/source is not the planned quantity-only issue.')
         if reason is not None and actual.get('IssueDifferenceReasonId') != reason:
             raise ValueError('Actual history difference reason does not match the selected reason.')
+        if substitute_reason is not None and actual.get('SubstitutionReasonId') != substitute_reason:
+            raise ValueError('Actual history substitution reason does not match the selected reason.')
         evidence.update(complete=True, verified_success=True, transaction_id=txn, mainline_id=main_id,
                         issue_detail_id=detail_id, actual_issue_id=actual_id, material_line_id=material,
                         verification_method='unique_marker_mainline_header_demand_line_actual_chain',

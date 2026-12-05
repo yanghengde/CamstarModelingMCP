@@ -10,8 +10,11 @@ PREVIEW_PARAMS = {'execute': 'false', '$select': 'Container,PreventOverIssue',
 
 def preview_params(body):
     params = dict(PREVIEW_PARAMS)
-    if body['serviceDetails'][0].get('issueDifferenceReason'):
+    line = body['serviceDetails'][0]
+    if line.get('issueDifferenceReason'):
         params['$expand'] = params['$expand'].replace('ActualQty2Issued;', 'ActualQty2Issued,IssueDifferenceReason;')
+    if 'uom2' in line:
+        params['$expand'] = params['$expand'].replace('UOM,QtyRequired', 'UOM,UOM2,QtyRequired,Qty2Required')
     return params
 
 
@@ -43,7 +46,8 @@ def reference(value, revisioned=False, parent=False):
     return out
 
 
-def _build_quantity_issue(requirement, qty, difference_reason=None, selection_only=False, return_evidence=None):
+def _build_quantity_issue(requirement, qty, difference_reason=None, selection_only=False, return_evidence=None,
+                          qty2=None, substitution=None):
     if requirement.get('status') != 'matched' or requirement.get('complete') is not True:
         raise ValueError('A complete matched requirement is required.')
     data = requirement['data']; row = data['IssueDetails']
@@ -63,8 +67,14 @@ def _build_quantity_issue(requirement, qty, difference_reason=None, selection_on
         raise ValueError('Partial issue requires an explicitly selected difference reason.')
     if requested == required and difference_reason is not None:
         raise ValueError('Full-demand issue does not accept an unused difference reason.')
-    if any(quantity(row.get(key)) != 0 for key in ('Qty2Required', 'NetQty2Required', 'Qty2Issued', 'ActualQty2Issued')):
-        raise ValueError('Secondary quantities are outside this narrow contract.')
+    required2, remaining2, issued2, pending2 = (quantity(row.get(field)) for field in
+                                                ('Qty2Required', 'NetQty2Required', 'Qty2Issued', 'ActualQty2Issued'))
+    if qty2 is None:
+        if any((required2, remaining2, issued2, pending2)):
+            raise ValueError('Secondary quantities require an explicit qty2 in a full first issue.')
+    elif (required2 <= 0 or quantity(qty2) != required2 or remaining2 != required2 or issued2 or pending2
+          or requested != required or issued or row.get('RemovalHistoryDetails') != [] or return_evidence is not None):
+        raise ValueError('双单位投料限两种数量均为正且满足首次完整需求，无历史退料及待处理量。')
     if type(row.get('ValidateQtyDifference')) is not bool:
         raise ValueError('Quantity difference rule is unknown.')
     target = reference(data['ParentContainer'])
@@ -76,15 +86,77 @@ def _build_quantity_issue(requirement, qty, difference_reason=None, selection_on
         'bomLineItem': line, 'product': product, 'issueControl': 5, 'uom': unit,
         'qtyRequired': row['QtyRequired'], 'actualQtyIssued': qty, 'actualQty2Issued': 0,
         'actuals': [actual]}]}
+    if qty2 is not None:
+        unit2 = reference(row.get('UOM2'))
+        result['serviceDetails'][0].update(uom2=unit2, qty2Required=row['Qty2Required'], actualQty2Issued=qty2)
+        actual['qty2Issued'] = qty2
     if difference_reason is not None:
         reason = reference(difference_reason)
         result['serviceDetails'][0]['issueDifferenceReason'] = reason
         actual['issueDifferenceReason'] = reason
+    if substitution is not None:
+        if (requested != required or issued or qty2 is not None or return_evidence is not None
+                or row.get('RemovalHistoryDetails') != [] or row.get('AllowSubstitution') is not True
+                or _has_next_link(requirement) or not isinstance(row.get('ProductSubstitutes'), list)):
+            raise ValueError('替代料投料限允许替代、首次完整且无退料及第二数量的需求。')
+        substitute = reference(substitution['product'], revisioned=True)
+        if (substitute == product
+                or sum(reference(candidate, revisioned=True) == substitute for candidate in row['ProductSubstitutes']) != 1):
+            raise ValueError('替代料固定版本未在此需求的可用替代料中唯一匹配。')
+        actual['product'] = substitute
+        actual['substitutionReason'] = reference(substitution['reason'])
     return result
 
 
-def build_quantity_issue(requirement, qty, difference_reason=None, return_evidence=None):
-    return _build_quantity_issue(requirement, qty, difference_reason, return_evidence=return_evidence)
+def build_quantity_issue(requirement, qty, difference_reason=None, return_evidence=None, *, qty2=None, substitution=None):
+    return _build_quantity_issue(requirement, qty, difference_reason, return_evidence=return_evidence, qty2=qty2,
+                                 substitution=substitution)
+
+
+EXTERNAL_SOURCE_TYPES = {3: ('LotStock', 6550, 6940), 4: ('Stock', 6560, 6943)}
+
+
+def build_external_issue(requirement, qty, mode, lot=None, stock_point=None, difference_reason=None, *, selection_only=False):
+    """Use the native lot or stock-point subtype for its external tracking fields."""
+    if requirement.get('complete') is not True or requirement.get('status') != 'matched' or _has_next_link(requirement):
+        raise ValueError('外部物料来源须匹配完整的单条需求。')
+    data = requirement['data']; row = data['IssueDetails']
+    if type(mode) is not int or mode not in EXTERNAL_SOURCE_TYPES or type(row.get('IssueControl')) is not int or row['IssueControl'] != mode:
+        raise ValueError('需求行发料模式与明确指定的批号或库存点模式不符。')
+    if (mode == 3 and lot is None) or (mode == 4 and (lot is not None or stock_point is None)):
+        raise ValueError('模式3须提供批号，模式4须只提供库存点。')
+    actual_fields = {}
+    for key, value in (('fromLot', lot), ('fromStockPoint', stock_point)):
+        if value is not None:
+            if not isinstance(value, str) or not value or value != value.strip() or any(ord(c) < 32 for c in value):
+                raise ValueError('批号和库存点须提供明确的单行标识。')
+            actual_fields[key] = value
+    required = quantity(row.get('QtyRequired'))
+    requested = quantity(qty)
+    remaining = quantity(row.get('NetQtyRequired'))
+    if (requested <= 0 or requested > remaining or remaining != required - quantity(row.get('QtyIssued'))
+            or row.get('RemovalHistoryDetails') != [] or type(row.get('ValidateQtyDifference')) is not bool
+            or any(quantity(row.get(field)) != 0 for field in ('ActualQtyIssued',
+                       'Qty2Required', 'NetQty2Required', 'Qty2Issued', 'ActualQty2Issued'))):
+        raise ValueError('批号及库存点投料要求本次增量不超过净需求，且无退料、待处理量或第二数量。')
+    if requested < required and difference_reason is None and not selection_only:
+        raise ValueError('部分量及补投须明确选择该批号或库存点投料的差异原因。')
+    if requested == required and difference_reason is not None:
+        raise ValueError('完整首次投料无需差异原因。')
+    target = reference(data['ParentContainer'])
+    product = reference(row['Product'], revisioned=True)
+    subtype = EXTERNAL_SOURCE_TYPES[mode][0]
+    actual = {'@odata.type': '#shopfloor.Actuals' + subtype, 'product': product, 'toContainer': target,
+              'qtyIssued': qty, 'qty2Issued': 0, **actual_fields}
+    line = {
+        '@odata.type': '#shopfloor.IssueDetails' + subtype, 'bomLineItem': reference(row['BOMLineItem'], parent=True),
+        'product': product, 'issueControl': mode, 'uom': reference(row['UOM']), 'qtyRequired': row['QtyRequired'],
+        'actualQtyIssued': qty, 'actualQty2Issued': 0, 'actuals': [actual],
+    }
+    if difference_reason is not None:
+        line['issueDifferenceReason'] = reference(difference_reason)
+        actual['issueDifferenceReason'] = line['issueDifferenceReason']
+    return {'container': target, 'preventOverIssue': True, 'serviceDetails': [line]}
 
 
 def reason_selection_body(requirement, qty, return_evidence=None):
@@ -110,6 +182,13 @@ def quantity_context(snapshot):
     if snapshot.get('return_evidence'):
         result['gross_issued'] = snapshot['return_evidence']['gross_issued']
         result['returned'] = snapshot['return_evidence']['returned']
+    line = snapshot['body']['serviceDetails'][0]
+    if 'uom2' in line:
+        result.update(quantity2_this_request=str(quantity(line['actualQty2Issued'])), unit2=line['uom2'],
+                      projected_net_required2='0')
+    if snapshot.get('substitution'):
+        actual = line['actuals'][0]
+        result.update(actual_product=actual['product'], substitution_reason=actual['substitutionReason'])
     return result
 
 
@@ -158,8 +237,14 @@ def verify_quantity_echo(response, body):
     if (echo_ref(actual.get('Product'), True) != expected['product']
             or echo_ref(actual.get('ToContainer')) != expected['toContainer']
             or echo_number(actual.get('QtyIssued')) != Decimal(str(expected['qtyIssued']))
-            or echo_number(actual.get('Qty2Issued')) != 0):
+            or echo_number(actual.get('Qty2Issued')) != quantity(expected['qty2Issued'])):
         raise ValueError('Nested actual product, target or quantity changed.')
+    line = body['serviceDetails'][0]
+    if 'uom2' in line and (echo_ref(row.get('UOM2')) != line['uom2']
+                           or echo_number(row.get('Qty2Required')) != quantity(line['qty2Required'])):
+        raise ValueError('Secondary quantity requirement or unit changed.')
+    if 'substitutionReason' in expected and echo_ref(actual.get('SubstitutionReason')) != expected['substitutionReason']:
+        raise ValueError('替代原因未匹配实际投料回显。')
     reason = body['serviceDetails'][0].get('issueDifferenceReason')
     if reason is not None:
         if echo_ref(row.get('IssueDifferenceReason')) != reason or echo_ref(actual.get('IssueDifferenceReason')) != reason:

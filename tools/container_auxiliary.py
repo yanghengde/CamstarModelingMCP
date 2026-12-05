@@ -2,6 +2,7 @@
 import asyncio
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Literal
 
 from core.modeling_payload import normalize_modeling_payload
@@ -12,7 +13,8 @@ from tools.modeling_details import raw_json
 from tools.process_context import ReadContext
 
 
-SERVICES = {'ship': 'Ship', 'print_label': 'PrintContainerLabel', 'reprint_label': 'ReprintContainerLabel'}
+SERVICES = {'ship': 'Ship', 'print_label': 'PrintContainerLabel', 'reprint_label': 'ReprintContainerLabel',
+            'stop_timer': 'StopTimer'}
 LABEL_COUNT_FIELD = {'PrintContainerLabel': ('7309', '17185'), 'ReprintContainerLabel': ('7313', '21194')}
 
 
@@ -61,16 +63,31 @@ async def label_history(cid, summary_id=None, limit=20):
     )
 
 
+async def active_timers(cid, limit, timer_id=None):
+    exact_timer = f" AND t.TimerId='{p.identifier(timer_id)}'" if timer_id is not None else ''
+    return await p.query_rows(
+        f'SELECT TOP {limit} t.TimerId,t.ParentId AS CurrentStatusId,t.ProcessTimerId,'
+        't.ProcessTimerName,t.ProcessTimerRevision,t.StartTimeGMT,t.EndTimeGMT,t.IsStoped,'
+        't.SpecStartTimerID,t.TaskStartTimerID,t.ChangeCount '
+        'FROM Container c JOIN Timer t ON t.ParentId=c.CurrentStatusId '
+        f"WHERE c.ContainerId='{p.identifier(cid)}' AND t.IsStoped=0{exact_timer} "
+        'ORDER BY t.StartTimeGMT DESC,t.TimerId'
+    )
+
+
 @mcp.tool
 async def get_container_auxiliary_history(
     container_name: str, kind: Literal['labels', 'timers', 'shipping'], container_instance_id: str | None = None,
-    limit: int = 20,
+    limit: int = 20, include_active_timers: bool = False,
 ) -> str:
-    """按实际容器读取最近原生标签、过程计时或发运历史。标签补打使用标签历史的 LabelHistorySummaryId。"""
+    """读取容器原生标签、过程计时或发运历史。读取计时时可附带当前状态下未停止的计时器。"""
     try:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit 应为 1..100。')
+        if include_active_timers and kind != 'timers':
+            raise ValueError('include_active_timers 仅适用于 timers。')
         _, cid = await p.container_state(container_name, container_instance_id)
+        extra = {}
         if kind == 'labels':
             rows = await label_history(cid, limit=limit + 1)
         elif kind == 'timers':
@@ -80,6 +97,10 @@ async def get_container_auxiliary_history(
                 f"FROM ProcessTimerHistoryDetail d WHERE d.HistoryId='{cid}' "
                 'ORDER BY d.StartTimeGMT DESC,d.ProcessTimerHistoryDetailId'
             )
+            if include_active_timers:
+                active = await active_timers(cid, limit + 1)
+                extra.update(active_timers=active[:limit], active_timers_truncated=len(active) > limit,
+                             active_scope='容器当前状态下未停止的原生计时器')
         elif kind == 'shipping':
             rows = await p.query_rows(
                 f'SELECT TOP {limit + 1} h.HistoryMainlineId,h.TxnId,h.TxnDateGMT,h.ReversalStatus,'
@@ -89,9 +110,14 @@ async def get_container_auxiliary_history(
             )
         else:
             raise ValueError('未知历史类别。')
-        return raw_json({'container_id': cid, 'kind': kind, 'rows': rows[:limit], 'truncated': len(rows) > limit})
+        return raw_json({'container_id': cid, 'kind': kind, 'rows': rows[:limit], 'truncated': len(rows) > limit, **extra})
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return raw_json({'error': str(exc)})
+
+
+def gmt_timestamp(value):
+    parsed = datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
 async def snapshot(args):
@@ -123,6 +149,32 @@ async def snapshot(args):
             ctx, 'ShipmentDestinations', args.get('shipment_destination'),
         )
         body['moveAllQty'] = True
+    elif service == 'StopTimer':
+        timer_id = p.identifier(args.get('timer_instance_id'))
+        if (status.get('Status') != 1 or p.sql_number(row['Status'], '容器状态', integer=True) != 1
+                or p.sql_boolean(row['InRework'], '返工状态')
+                or p.sql_number(row['CurrentHoldCount'], '冻结数', integer=True) != 0):
+            raise ValueError('停止计时须使用活动且无冻结及返工的容器。')
+        rows = await active_timers(cid, 2, timer_id)
+        current_status = p.identifier(row['CurrentStatusId'])
+        if len(rows) != 1 or rows[0].get('TimerId') != timer_id or rows[0].get('CurrentStatusId') != current_status:
+            raise ValueError('该计时器不属于容器当前状态，或已停止。')
+        timer = rows[0]
+        p.identifier(timer.get('ProcessTimerId'))
+        p.identifier(timer.get('SpecStartTimerID'))
+        if (timer.get('TaskStartTimerID') or not timer.get('ProcessTimerName')
+                or not timer.get('ProcessTimerRevision') or timer.get('EndTimeGMT')):
+            raise ValueError('当前仅接入明确由 Spec 启动且尚未结束的过程计时器。')
+        gmt_timestamp(timer['StartTimeGMT'])
+        same_start = await p.query_rows(
+            'SELECT TOP 2 peer.TimerId FROM Timer t JOIN Timer peer ON peer.ParentId=t.ParentId '
+            'AND peer.ProcessTimerName=t.ProcessTimerName AND peer.StartTimeGMT=t.StartTimeGMT '
+            f"WHERE t.TimerId='{timer_id}' AND peer.IsStoped=0"
+        )
+        if len(same_start) != 1 or same_start[0].get('TimerId') != timer_id:
+            raise ValueError('同名同起始时间的计时器未唯一匹配，无法归因结束历史。')
+        body['timerId'] = timer_id
+        dependencies['timer'] = timer
     else:
         count = args.get('label_count')
         if type(count) is not int or not 1 <= count <= 2147483647:
@@ -160,6 +212,36 @@ async def snapshot(args):
 async def receipt(snap, header):
     service, body = snap['service'], snap['body']
     mid = p.identifier(header['HistoryMainlineId'])
+    if service == 'StopTimer':
+        timer = snap['dependencies']['timer']
+        tid = p.identifier(body['timerId'])
+        txn = p.identifier(header['TxnId'])
+        history_id = p.identifier(header['HistoryId'])
+        history = await p.query_rows(
+            'SELECT TOP 2 ProcessTimerHistoryDetailId,HistoryId,TxnId,ProcessTimerName,StartTimeGMT,'
+            'EndTimeGMT,TimerCompletionStatusName FROM ProcessTimerHistoryDetail '
+            f"WHERE TxnId='{txn}' AND HistoryId='{history_id}'"
+        )
+        start = gmt_timestamp(timer['StartTimeGMT'])
+        if len(history) != 1:
+            raise ValueError('缺少同一事务的唯一原生计时历史。')
+        detail = history[0]
+        p.identifier(detail.get('ProcessTimerHistoryDetailId'))
+        if (detail.get('TxnId') != txn or detail.get('HistoryId') != history_id
+                or detail.get('ProcessTimerName') != timer['ProcessTimerName']
+                or not detail.get('TimerCompletionStatusName') or gmt_timestamp(detail['StartTimeGMT']) != start
+                or gmt_timestamp(detail['EndTimeGMT']) < start):
+            raise ValueError('原生计时结束记录与原计时器不符。')
+        remaining = await p.query_rows(
+            "SELECT TOP 2 TimerId,ParentId,IsStoped,EndTimeGMT FROM Timer "
+            f"WHERE TimerId='{tid}'"
+        )
+        if len(remaining) > 1 or remaining and (
+                remaining[0].get('TimerId') != tid or remaining[0].get('ParentId') != timer['CurrentStatusId']
+                or not p.sql_boolean(remaining[0].get('IsStoped'), '计时器停止状态')
+                or gmt_timestamp(remaining[0]['EndTimeGMT']) != gmt_timestamp(detail['EndTimeGMT'])):
+            raise ValueError('原计时器仍在运行或最终状态与历史不符。')
+        return {'effect': 'mes_process_timer_stopped', 'timer_id': tid, 'native_detail': detail}
     if service == 'Ship':
         candidates = await p.query_rows(
             'SELECT TOP 2 MoveHistoryId,HistoryMainlineId,HistoryId,TxnId,ShipmentDestinationId,'
@@ -203,20 +285,22 @@ async def receipt(snap, header):
 
 @mcp.tool
 async def prepare_container_auxiliary_action(
-    action: Literal['ship', 'print_label', 'reprint_label'], container_name: str,
+    action: Literal['ship', 'print_label', 'reprint_label', 'stop_timer'], container_name: str,
     container_instance_id: str | None = None, shipment_destination: str | None = None,
     label_count: int | None = None, label_definition: str | None = None, label_revision: str | None = None,
     print_queue: str | None = None, label_history_id: str | None = None, reprint_reason: str | None = None,
-    comments: str = '',
+    comments: str = '', timer_instance_id: str | None = None,
 ) -> str:
-    """准备原生发运、打印或补打计划。预览只读，使用 execute_production_station_transition 提交。回执和实际出纸须按原生证据核对。"""
+    """准备发运、打印、补打或停止当前指定Spec过程计时器的计划。使用execute_production_station_transition提交。"""
     try:
         inputs = dict(shipment_destination=shipment_destination, label_count=label_count,
                       label_definition=label_definition, label_revision=label_revision, print_queue=print_queue,
-                      label_history_id=label_history_id, reprint_reason=reprint_reason)
+                      label_history_id=label_history_id, reprint_reason=reprint_reason,
+                      timer_instance_id=timer_instance_id)
         allowed = {'ship': {'shipment_destination'},
                    'print_label': {'label_count', 'label_definition', 'label_revision', 'print_queue'},
-                   'reprint_label': {'label_count', 'label_history_id', 'reprint_reason'}}
+                   'reprint_label': {'label_count', 'label_history_id', 'reprint_reason'},
+                   'stop_timer': {'timer_instance_id'}}
         if action not in allowed or any(v is not None and k not in allowed[action] for k, v in inputs.items()):
             raise ValueError('动作与参数不匹配。')
         args = dict(action=action, service=SERVICES[action], container_name=container_name,

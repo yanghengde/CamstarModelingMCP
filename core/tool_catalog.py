@@ -191,6 +191,7 @@ TOOL_POLICIES = {
     "recover_component_issue_attempt": ToolPolicy("material", "update", True, True),
     "resolve_component_issue_outcome": ToolPolicy("material", "update", True, True),
     "download_document_file": ToolPolicy("spec"),
+    "create_document_with_file": ToolPolicy("spec", "create", default_visible=False, always_confirm=True),
     "recover_collection_submission_attempt": ToolPolicy("collection", "update", True, True),
     "resolve_collection_submission_outcome": ToolPolicy("collection", "update", True, True),
     "get_spec_documents": ToolPolicy("spec"),

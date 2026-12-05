@@ -1,5 +1,17 @@
 # 模式2与模式5共用单次投料计划
 
+## 2026-12-05 扩展范围
+
+共用计划库现可准备模式1单件序列投料、模式2单来源增量、模式3批号、模式4库存点，以及模式5首次完整双单位投料。已有计划沿用原参数和摘要。
+
+- 模式1在 `prepare_component_issue` 传 `serial_container_name`，可同时提供 `serial_container_instance_id`。限同产品固定版本及同单位的完整单件需求和单件来源。
+- 模式2部分量或补投先用 `preview_bulk_component_issue` 获取当前差异原因，再向 `prepare_bulk_component_issue` 传 `issue_difference_reason`。执行前复核原因，核实要求需求行和实际历史均匹配该原因。
+- 模式3在 `prepare_component_issue` 传 `external_lot`，可同时传 `external_stock_point`。模式4单独传 `external_stock_point`。部分量或补投须先用 `get_component_issue_difference_reasons` 按同一来源查询原因。按原生历史核对批号、库存点和适用原因，由现场系统核对外部库存。
+- 模式5首次完整双单位投料在 `prepare_component_issue` 同时传 `qty` 和 `qty2`，两者都须满足明确原生需求。核实同时检查第二单位和实际数量。
+- 模式5首次完整单单位替代料投料通过 `substitute_product_name`、`substitute_product_revision` 和 `substitution_reason` 指定。需求行保留原 BOM 产品，实际行使用准许的固定版本替代料，核实同时匹配原 BOM 行、实际产品及替代原因。
+
+新增范围使用现场 EDM 和 SQL 列契约，提交及历史匹配由离线测试验证。现场业务写入待验收。下文保留 2026-10-25 阶段记录。
+
 日期：2026-10-25（Asia/Shanghai）。模式2已接入正式计划库、确认展示、单次执行、自动历史核实、人工最终核实及进程中断恢复。模式2仍只支持单来源、首次完整需求、固定产品版本/同单位、根叶子来源，无退料/第二数量/替代料/部分量或补投。模式5既有完整量/部分量/补投保持原范围。
 
 ## 使用流程

@@ -79,3 +79,50 @@ def test_label_count_schema_override_requires_exact_required_native_field():
         assert auxiliary.label_request_schema('OtherService', schema) is schema
         count['description'] = count['description'].replace('Flags: Required', 'Flags: ReadOnly')
         assert auxiliary.label_request_schema(service, schema) is schema
+
+
+def test_timer_history_can_include_only_the_current_container_status_timers(monkeypatch):
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({}, ID)))
+    query = AsyncMock(side_effect=[[], [{'TimerId': OTHER}, {'TimerId': '3'*16}]])
+    monkeypatch.setattr(production, 'query_rows', query)
+    timeline = run(auxiliary.get_container_auxiliary_history('C', 'timers', limit=1, include_active_timers=True))
+    assert timeline['rows'] == [] and timeline['active_timers'] == [{'TimerId': OTHER}]
+    assert timeline['active_timers_truncated']
+    sql = query.await_args_list[1].args[0]
+    assert 't.ParentId=c.CurrentStatusId' in sql and f"c.ContainerId='{ID}' AND t.IsStoped=0" in sql
+
+
+def test_stop_timer_binds_the_original_timer_and_rejects_running_state(monkeypatch, tmp_path):
+    import pytest
+
+    status_id, process_id, start_id = '3'*16, '4'*16, '5'*16
+    monkeypatch.setattr(production, 'PLAN_DB', tmp_path / 'production.sqlite')
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({'Status': 1}, ID)))
+    monkeypatch.setattr(auxiliary, 'persistent_state', AsyncMock(return_value={
+        'Status': 1, 'CurrentStatusId': status_id, 'CurrentHoldCount': 0, 'InRework': False,
+    }))
+    timer = {'TimerId': OTHER, 'CurrentStatusId': status_id, 'ProcessTimerId': process_id,
+             'ProcessTimerName': 'Wait', 'ProcessTimerRevision': 'A', 'SpecStartTimerID': start_id,
+             'TaskStartTimerID': '', 'StartTimeGMT': '2026-12-01T10:00:00', 'EndTimeGMT': ''}
+    monkeypatch.setattr(auxiliary, 'active_timers', AsyncMock(return_value=[timer]))
+    monkeypatch.setattr(auxiliary, 'native_contract', AsyncMock(return_value=(
+        {'type': 'object', 'required': ['container'], 'properties': {'container': {'type': 'object', 'properties': {
+            'name': {'type': 'string'}, 'instanceId': {'type': 'string'},
+        }}, 'timerId': {'type': 'string'}, 'comments': {'type': 'string'}}}, {},
+    )))
+    sql = AsyncMock(return_value=[{'TimerId': OTHER}])
+    monkeypatch.setattr(production, 'query_rows', sql)
+    prepared = run(auxiliary.prepare_container_auxiliary_action('stop_timer', 'C', timer_instance_id=OTHER))
+    assert prepared.get('state') == 'ready', prepared
+    assert prepared['service'] == 'StopTimer' and prepared['request']['timerId'] == OTHER
+    assert "peer.IsStoped=0" in sql.call_args.args[0]
+
+    header = {'HistoryMainlineId': '6'*16, 'HistoryId': ID, 'TxnId': '7'*16}
+    detail = {'ProcessTimerHistoryDetailId': '8'*16, 'HistoryId': ID, 'TxnId': '7'*16,
+              'ProcessTimerName': 'Wait', 'StartTimeGMT': '2026-12-01T10:00:00+00:00',
+              'EndTimeGMT': '2026-12-01T10:01:00', 'TimerCompletionStatusName': 'OnTime'}
+    snap = {'service': 'StopTimer', 'body': prepared['request'], 'dependencies': {'timer': timer}}
+    sql.side_effect = [[detail], [{'TimerId': OTHER, 'ParentId': status_id, 'IsStoped': False}], [detail], []]
+    with pytest.raises(ValueError, match='仍在运行'):
+        asyncio.run(auxiliary.receipt(snap, header))
+    assert asyncio.run(auxiliary.receipt(snap, header))['effect'] == 'mes_process_timer_stopped'

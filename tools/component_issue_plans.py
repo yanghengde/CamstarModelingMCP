@@ -1,4 +1,4 @@
-"""Immutable mode-2/5 issues with shared participants and audited outcomes."""
+"""Immutable material issue plans with shared participants and audited outcomes."""
 import asyncio
 import hashlib
 import json
@@ -6,6 +6,7 @@ import sqlite3
 import time
 import uuid
 import re
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -14,7 +15,8 @@ from pydantic import Field
 from tools import mcp
 from tools.boms import encode
 from tools.component_issue import get_component_requirement, get_component_issue_history
-from tools.component_issue_payload import build_quantity_issue, verify_quantity_echo, preview_params, reference, quantity, quantity_context
+from tools.component_issue_payload import (EXTERNAL_SOURCE_TYPES, build_external_issue, build_quantity_issue,
+    verify_quantity_echo, preview_params, reference, quantity, quantity_context)
 from tools.container_inquiry import get_container_details, get_container_history
 from tools.modeling_details import raw_json
 from core.http_client import request
@@ -44,7 +46,7 @@ def db_connect():
 
 def issue_mode(snapshot):
     mode = snapshot.get('issue_control', 5)  # Preserve immutable pre-upgrade mode-5 snapshots.
-    if type(mode) is not int or mode not in (2, 5):
+    if type(mode) is not int or mode not in (1, 2, 3, 4, 5):
         raise ValueError('计划追踪模式不支持。')
     return mode
 
@@ -90,7 +92,8 @@ def bulk_reconstructed(snapshot):
                                    ('source_context', 'source_container_name', 'source_container_instance_id')):
         checked_status({'complete': True, 'data': {'ContainerStatusDetails': snapshot[key]}}, args[name_key], args[id_key])
     body, balance = build_preview(snapshot['context'], snapshot['source_context'], bulk_requirement(snapshot),
-                                 snapshot['source_balance'], [], args['qty'])
+                                 snapshot['source_balance'], [], args['qty'], snapshot.get('difference_reason'),
+                                 issue_control=issue_mode(snapshot))
     return derived_request(body), balance
 
 
@@ -100,25 +103,49 @@ def plan_quantities(snapshot):
                 **snapshot['balance']}
     if issue_mode(snapshot) == 5:
         return quantity_context(snapshot)
+    if issue_mode(snapshot) in EXTERNAL_SOURCE_TYPES:
+        actual = snapshot['body']['serviceDetails'][0]['actuals'][0]
+        remaining = quantity(snapshot['constraints']['NetQtyRequired'])
+        requested = quantity(actual['qtyIssued'])
+        scope = 'external_source_increment' if snapshot.get('difference_reason') else 'external_source_first_issue'
+        return {'scope': scope, 'lot': actual.get('fromLot'),
+                'stock_point': actual.get('fromStockPoint'), 'quantity_this_request': str(requested),
+                'net_required_before': str(remaining), 'projected_net_required': str(remaining - requested),
+                'external_inventory_verified': False}
     body, balance = bulk_reconstructed(snapshot)
-    return {'scope': 'bulk_source_first_issue', 'source': body['serviceDetails'][0]['actuals'][0]['fromContainer'],
+    serial = issue_mode(snapshot) == 1
+    scope = ('serial_source_first_issue' if serial else
+             'bulk_source_increment' if snapshot.get('difference_reason') else 'bulk_source_first_issue')
+    result = {'scope': scope, 'source': body['serviceDetails'][0]['actuals'][0]['fromContainer'],
             'target': body['container'], 'required': str(quantity(snapshot['constraints']['QtyRequired'])),
             'net_required_before': str(quantity(snapshot['constraints']['NetQtyRequired'])),
             'quantity_this_request': balance['quantity_this_request'],
             'source_available_before': balance['available_observed'],
-            'projected_source_quantity': balance['projected_source_quantity'], 'projected_net_required': '0',
-            'note': '预测不是库存预留；提交结果须核实同一事务的批量来源历史。'}
+            'projected_net_required': balance['projected_net_required']}
+    if not serial:
+        result.update(projected_source_quantity=balance['projected_source_quantity'],
+                      note='预测不是库存预留；提交结果须核实同一事务的批量来源历史。')
+    return result
 
 
 async def bulk_preview(container_name, source_container_name, product_name, product_revision, qty,
-                       container_instance_id=None, source_container_instance_id=None):
-    from tools.component_issue_bulk import preview_bulk_component_issue
-    result = json.loads(await preview_bulk_component_issue(container_name, source_container_name, product_name,
-        product_revision, qty, container_instance_id, source_container_instance_id, verify_serialization=True))
+                       container_instance_id=None, source_container_instance_id=None, issue_difference_reason='',
+                       *, issue_control=2):
+    from tools.component_issue_bulk import preview_bulk_component_issue, preview_source_issue
+    if issue_control == 2:
+        raw = await preview_bulk_component_issue(container_name, source_container_name, product_name, product_revision,
+            qty, container_instance_id, source_container_instance_id, verify_serialization=True,
+            issue_difference_reason=issue_difference_reason)
+    else:
+        raw = await preview_source_issue(container_name, source_container_name, product_name, product_revision, qty,
+            container_instance_id, source_container_instance_id, True, issue_difference_reason, issue_control)
+    result = json.loads(raw)
+    if result.get('requires_difference_reason') and not result.get('difference_reason') and not result.get('error'):
+        raise ValueError('请先用 preview_bulk_component_issue 查询差异原因，再指定明确名称。')
     if result.get('source_checks_passed') is not True or result.get('serialization_verified') is not True or result.get('error'):
-        raise ValueError(result.get('error') or '模式2来源校验/派生类型回显未通过。')
+        raise ValueError(result.get('error') or '来源校验或派生类型回显未通过。')
     body = result['request_preview']; line = body['serviceDetails'][0]; source = line['actuals'][0]['fromContainer']
-    snap = {'issue_control': 2, 'environment': CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/'), 'body': body,
+    snap = {'issue_control': issue_control, 'environment': CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/'), 'body': body,
             'context': {k: result['target_status']['data']['ContainerStatusDetails'].get(k) for k in CONTEXT_FIELDS},
             'source_context': {k: result['source_status']['data']['ContainerStatusDetails'].get(k) for k in CONTEXT_FIELDS},
             'source_balance': result['source_balance'],
@@ -126,16 +153,63 @@ async def bulk_preview(container_name, source_container_name, product_name, prod
             'arguments': {'container_name': body['container']['name'], 'container_instance_id': body['container']['instanceId'],
                           'source_container_name': source['name'], 'source_container_instance_id': source['instanceId'],
                           'product_name': line['product']['name'], 'product_revision': line['product']['revision'], 'qty': qty}}
+    if reason := result.get('difference_reason'):
+        snap['difference_reason'] = reason
+        snap['arguments']['issue_difference_reason'] = reason['Name']
     rebuilt, _ = bulk_reconstructed(snap)
     if (rebuilt != body or body['container']['name'] != container_name.strip() or source['name'] != source_container_name.strip()
             or line['product']['name'] != product_name.strip() or line['product']['revision'] != product_revision.strip()
             or container_instance_id is not None and body['container']['instanceId'] != container_instance_id
             or source_container_instance_id is not None and source['instanceId'] != source_container_instance_id):
-        raise ValueError('模式2请求与双方状态/来源余额/需求不一致。')
+        raise ValueError('来源投料请求与双方状态、来源余额或需求不一致。')
     return snap
 
 
-async def preview(container_name, product_name, product_revision, qty, container_instance_id=None, issue_difference_reason=''):
+async def external_preview(container_name, product_name, product_revision, qty, container_instance_id=None,
+                           external_lot=None, external_stock_point=None, issue_difference_reason=''):
+    from tools.component_issue_bulk import checked_status, verify_echo
+    from tools.component_issue_reasons import choose, select_for_request
+    if (not all(isinstance(v, str) and v.strip() for v in (container_name, product_name, product_revision))
+            or not isinstance(issue_difference_reason, str)):
+        raise ValueError('明确容器、产品名称和固定版本必填。')
+    mode = 3 if external_lot is not None else 4
+    status = json.loads(await get_container_details(container_name, container_instance_id))
+    current, target = checked_status(status, container_name.strip(), container_instance_id)
+    order = reference(current.get('MfgOrder'))
+    reference(current.get('Spec'), revisioned=True)
+    reference(current.get('Operation')); reference(current.get('Step'))
+    requirement = json.loads(await get_component_requirement(target['name'], product_name.strip(), target['instanceId']))
+    body = build_external_issue(requirement, qty, mode, external_lot, external_stock_point, selection_only=True)
+    line = body['serviceDetails'][0]
+    if (body['container'] != target or requirement['data'].get('ObjectName') != product_name.strip()
+            or line['product']['name'] != product_name.strip() or line['product']['revision'] != product_revision.strip()
+            or line['bomLineItem']['parent']['instanceId'] != order['instanceId']):
+        raise ValueError('目标、固定产品版本、匹配来源或工单需求行不一致。')
+    reason = None
+    if quantity(qty) < quantity(line['qtyRequired']):
+        if not issue_difference_reason.strip():
+            raise ValueError('请用 get_component_issue_difference_reasons 按同一外部来源核对差异原因。')
+        reason = choose(await select_for_request(body), issue_difference_reason.strip())
+        body = build_external_issue(requirement, qty, mode, external_lot, external_stock_point, reason)
+    elif issue_difference_reason.strip():
+        raise ValueError('完整首次投料无需差异原因。')
+    raw = await request('POST', '/api/ComponentIssue', base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
+                        body=body, params=preview_params(body), response_formatter=raw_json)
+    verify_echo(json.loads(raw.split('Response: ', 1)[-1]), body)
+    snapshot = {'issue_control': mode, 'environment': CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/'), 'body': body,
+            'context': {k: current.get(k) for k in CONTEXT_FIELDS},
+            'constraints': {k: v for k, v in requirement['data']['IssueDetails'].items() if k not in TRANSIENT_FIELDS},
+            'arguments': {'container_name': target['name'], 'container_instance_id': target['instanceId'],
+                          'product_name': line['product']['name'], 'product_revision': line['product']['revision'],
+                          'qty': qty, 'external_lot': external_lot, 'external_stock_point': external_stock_point}}
+    if reason is not None:
+        snapshot['difference_reason'] = reason
+        snapshot['arguments']['issue_difference_reason'] = reason['Name']
+    return snapshot
+
+
+async def preview(container_name, product_name, product_revision, qty, container_instance_id=None, issue_difference_reason='',
+                  qty2=None, substitute_product_name='', substitute_product_revision='', substitution_reason=''):
     if not all(isinstance(v, str) and v.strip() for v in (container_name, product_name, product_revision)):
         raise ValueError('明确容器、产品名称和固定版本必填。')
     if quantity(qty) <= 0:
@@ -163,7 +237,22 @@ async def preview(container_name, product_name, product_revision, qty, container
         from tools.component_issue_reasons import selections, choose
         options = await selections(requirement, qty, return_evidence) if return_evidence else await selections(requirement, qty)
         reason = choose(options, issue_difference_reason.strip())
-    body = build_quantity_issue(requirement, qty, reason, return_evidence)
+    substitution = None
+    substitution_inputs = (substitute_product_name, substitute_product_revision, substitution_reason)
+    if any(substitution_inputs):
+        from tools.component_corrections import reason as resolve_reason
+        from tools.process_context import ReadContext
+        if not all(isinstance(value, str) and value.strip() for value in substitution_inputs):
+            raise ValueError('替代料名称、固定版本及替代原因须同时明确。')
+        ctx = ReadContext(4)
+        substitute = await ctx.resolve('Products', {'Name': substitute_product_name.strip(),
+                                                    'Revision': substitute_product_revision.strip()})
+        if substitute.get('Status') != 1 or substitute.get('IsFrozen') is not False:
+            raise ValueError('替代料固定版本须为活动且未冻结。')
+        substitute_reason = await resolve_reason(ctx, 'SubstitutionReasons', substitution_reason)
+        substitution = {'product': {key: substitute.get(key) for key in ('Name', 'Revision', 'InstanceID', 'ChangeCount')},
+                        'reason': {key: substitute_reason.get(key) for key in ('Name', 'InstanceID', 'ChangeCount')}}
+    body = build_quantity_issue(requirement, qty, reason, return_evidence, qty2=qty2, substitution=substitution)
     line = body['serviceDetails'][0]
     if (body['container'] != target or line['product']['name'] != product_name.strip()
             or line['product']['revision'] != product_revision.strip()
@@ -183,6 +272,13 @@ async def preview(container_name, product_name, product_revision, qty, container
         snapshot['arguments']['issue_difference_reason'] = reason['Name']
     if return_evidence is not None:
         snapshot['return_evidence'] = return_evidence
+    if qty2 is not None:
+        snapshot['arguments']['qty2'] = qty2
+    if substitution is not None:
+        actual = line['actuals'][0]
+        snapshot['substitution'] = substitution
+        snapshot['arguments'].update(substitute_product_name=actual['product']['name'],
+            substitute_product_revision=actual['product']['revision'], substitution_reason=actual['substitutionReason']['name'])
     raw = await request('POST', '/api/ComponentIssue', base_url=CAMSTAR_SHOPFLOOR_BASE_URL,
                         body=body, params=preview_params(body), response_formatter=raw_json)
     verify_quantity_echo(json.loads(raw.split('Response: ', 1)[-1]), body)
@@ -212,16 +308,32 @@ def checked(row, expected_digest, plan_id):
     expected_args = {'container_name': target['name'], 'container_instance_id': target['instanceId'],
                      'product_name': line['product']['name'], 'product_revision': line['product']['revision'],
                      'qty': line['actualQtyIssued']}
-    if issue_mode(snap) == 2:
+    if issue_mode(snap) in (1, 2):
         source = reference(snap['source_context']['Container'])
         expected_args.update(source_container_name=source['name'], source_container_instance_id=source['instanceId'])
         rebuilt, _ = bulk_reconstructed(snap)
-        if snap.get('difference_reason') is not None or rebuilt != snap['body']:
-            raise ValueError('模式2计划必须是无额外字段的单组派生来源实际量。')
+        if rebuilt != snap['body']:
+            raise ValueError('来源计划必须匹配原单组派生实际量及差异原因。')
+    elif issue_mode(snap) in EXTERNAL_SOURCE_TYPES:
+        actual = line['actuals'][0]
+        expected_args.update(external_lot=actual.get('fromLot'), external_stock_point=actual.get('fromStockPoint'))
+        rebuilt = build_external_issue({'complete': True, 'status': 'matched', 'data': {
+            'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}},
+            args['qty'], issue_mode(snap), args.get('external_lot'), args.get('external_stock_point'),
+            snap.get('difference_reason'))
+        if rebuilt != snap['body']:
+            raise ValueError('外部来源计划须保留明确批号或库存点及原生类型。')
     else:
         rebuilt = build_quantity_issue({'complete': True, 'status': 'matched', 'data': {
             'ParentContainer': snap['context']['Container'], 'IssueDetails': snap['constraints']}},
-            line['actualQtyIssued'], snap.get('difference_reason'), snap.get('return_evidence'))
+            line['actualQtyIssued'], snap.get('difference_reason'), snap.get('return_evidence'), qty2=args.get('qty2'),
+            substitution=snap.get('substitution'))
+        if 'uom2' in line:
+            expected_args['qty2'] = line['actualQty2Issued']
+        if snap.get('substitution'):
+            actual = line['actuals'][0]
+            expected_args.update(substitute_product_name=actual['product']['name'],
+                substitute_product_revision=actual['product']['revision'], substitution_reason=actual['substitutionReason']['name'])
         if rebuilt != snap['body']:
             raise ValueError('模式5存储请求超出既有仅数量契约。')
     if snap.get('difference_reason') is not None:
@@ -244,10 +356,17 @@ def confirmation_summary(plan_id, plan_digest):
         snap = payload['snapshot']
         return '确认原生物料退换。\n' + raw_json({'service': snap['service'], 'balance': plan_quantities(snap),
             'request': {**snap['body'], 'comments': payload['marker']}})
-    bulk = issue_mode(payload['snapshot']) == 2
-    label = '确认模式2单次来源扣减投料：' if bulk else '确认单次仅数量投料：'
-    limits = ('将扣减上述来源数量；执行中/未知结果同时占用源与目标。仅首次完整需求，无部分量/补投/第二数量。'
-              if bulk else '不扣来源库存；本次数量不得超剩余需求，小于原需求量须明确差异原因。')
+    issue_control = issue_mode(payload['snapshot'])
+    from_source = issue_control in (1, 2)
+    label = f'确认模式{issue_control}单次来源投料：' if from_source else '确认单次仅数量投料：'
+    if issue_control in EXTERNAL_SOURCE_TYPES:
+        label = f'确认模式{issue_control}外部来源投料：'
+    elif issue_control == 2:
+        label = '确认模式2单次来源扣减投料：'
+    limits = ('将按本次增量扣减来源数量，执行中及结果未知时同时占用源与目标。部分量及补投须匹配原差异原因。'
+              if issue_control == 2 else '单件序列来源将参与投料，执行中及结果未知时同时占用源与目标。'
+              if from_source else 'MES 记录明确批号或库存点，外部库存须按现场系统核对。'
+              if issue_control in EXTERNAL_SOURCE_TYPES else '不扣来源库存；本次数量不得超剩余需求，小于原需求量须明确差异原因。')
     return label+json.dumps({'quantity_context': plan_quantities(payload['snapshot']),
         'request': {**payload['snapshot']['body'], 'comments': payload['marker']}}, ensure_ascii=False)+'\n'+limits+'结果不明先核对原计划。'
 
@@ -255,10 +374,39 @@ def confirmation_summary(plan_id, plan_digest):
 @mcp.tool
 async def prepare_component_issue(container_name: str, product_name: str, product_revision: str,
                                   qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)],
-                                  container_instance_id: str | None = None, issue_difference_reason: str = '') -> str:
-    """准备模式5单次增量投料或退料后补投计划。按固定产品版本核对净需求；有退料时核对该需求行原生历史。部分量须明确差异原因。"""
+                                  container_instance_id: str | None = None, issue_difference_reason: str = '',
+                                  serial_container_name: str | None = None,
+                                  serial_container_instance_id: str | None = None,
+                                  external_lot: str | None = None, external_stock_point: str | None = None,
+                                  qty2: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)] | None = None,
+                                  substitute_product_name: str = '', substitute_product_revision: str = '',
+                                  substitution_reason: str = '') -> str:
+    """准备模式5数量投料、模式1单件序列来源或模式3/4批号/库存点投料。模式3/4/5部分量或补投须指定差异原因。模式5首次完整投料可指定qty2，或指定需求允许的固定版本替代料和原因。"""
     try:
-        snap = await asyncio.wait_for(preview(container_name, product_name, product_revision, qty, container_instance_id, issue_difference_reason), 90)
+        if serial_container_instance_id is not None and serial_container_name is None:
+            raise ValueError('指定序列来源ID时须同时提供序列来源名称。')
+        external = external_lot is not None or external_stock_point is not None
+        substitution_arguments = {}
+        if any((substitute_product_name, substitute_product_revision, substitution_reason)):
+            if external or serial_container_name is not None or qty2 is not None or issue_difference_reason != '':
+                raise ValueError('替代料仅适用于模式5首次完整单单位需求。')
+            substitution_arguments = dict(substitute_product_name=substitute_product_name,
+                substitute_product_revision=substitute_product_revision, substitution_reason=substitution_reason)
+        if qty2 is not None and (external or serial_container_name is not None or issue_difference_reason != ''):
+            raise ValueError('双单位投料限模式5首次完整需求。')
+        if external:
+            if serial_container_name is not None:
+                raise ValueError('批号或库存点投料仅接受该外部来源。')
+            snap = await asyncio.wait_for(external_preview(container_name, product_name, product_revision, qty,
+                container_instance_id, external_lot, external_stock_point, issue_difference_reason), 90)
+        elif serial_container_name is None:
+            snap = await asyncio.wait_for(preview(container_name, product_name, product_revision, qty,
+                container_instance_id, issue_difference_reason, **({'qty2': qty2} if qty2 is not None else {}),
+                **substitution_arguments), 90)
+        else:
+            snap = await asyncio.wait_for(bulk_preview(container_name, serial_container_name, product_name,
+                product_revision, qty, container_instance_id, serial_container_instance_id,
+                issue_difference_reason, issue_control=1), 90)
         identifier = uuid.uuid4().hex
         snap['marker'] = 'Codex issue '+identifier
         fingerprint = digest(snap)
@@ -267,9 +415,9 @@ async def prepare_component_issue(container_name: str, product_name: str, produc
             db.execute('INSERT INTO plans VALUES (?,?,?,?,?,NULL)',
                        (identifier, fingerprint, json.dumps(payload, ensure_ascii=False), 'ready', time.time()))
         return encode({'plan_id': identifier, 'plan_digest': fingerprint, 'state': 'ready',
-                       'request_preview': snap['body'], 'quantity_context': quantity_context(snap), 'serialization_verified': True, 'submitted': False,
+                       'request_preview': snap['body'], 'quantity_context': plan_quantities(snap), 'serialization_verified': True, 'submitted': False,
                        'confirmation_required': True, 'expires_in_seconds': 3600,
-                       'note': '服务端执行仍校验现场规则。计划不代表已投料；仅支持窄范围模式5。'})
+                       'note': '实际执行仍须通过现场业务校验。'})
     except (ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError) as error:
         return encode({'submitted': False, 'error': str(error) or '预览超时。'})
 
@@ -277,11 +425,13 @@ async def prepare_component_issue(container_name: str, product_name: str, produc
 @mcp.tool
 async def prepare_bulk_component_issue(container_name: str, source_container_name: str, product_name: str,
         product_revision: str, qty: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)],
-        container_instance_id: str | None = None, source_container_instance_id: str | None = None) -> str:
-    """准备模式2单来源扣减投料计划，不执行。仅未消耗的首次完整需求、固定版本/同单位、根叶子来源、无第二数量/退料。核对双方状态/来源余额/需求和ActualsBulk回显，保存1小时不可变计划；确认后使用issue_components，共用模式5计划库，执行中/未知同时占用源与目标。"""
+        container_instance_id: str | None = None, source_container_instance_id: str | None = None,
+        issue_difference_reason: str = '') -> str:
+    """准备模式2单来源扣减投料计划。首次部分量或补投须指定上下文差异原因。支持固定产品版本、同单位、根叶子来源及无退料/第二数量的需求。确认后使用issue_components。"""
     try:
         snap = await asyncio.wait_for(bulk_preview(container_name, source_container_name, product_name,
-            product_revision, qty, container_instance_id, source_container_instance_id), 90)
+            product_revision, qty, container_instance_id, source_container_instance_id,
+            **({'issue_difference_reason': issue_difference_reason} if issue_difference_reason != '' else {})), 90)
         identifier = uuid.uuid4().hex
         snap['marker'] = 'Codex issue '+identifier
         fingerprint = digest(snap)
@@ -319,6 +469,10 @@ async def issue_locked(plan_id, plan_digest):
     if service in CORRECTION_SERVICES:
         from tools.component_corrections import correction_snapshot
         builder = correction_snapshot
+    elif issue_mode(snap) == 1:
+        builder = partial(bulk_preview, issue_control=1)
+    elif issue_mode(snap) in EXTERNAL_SOURCE_TYPES:
+        builder = external_preview
     else:
         builder = bulk_preview if issue_mode(snap) == 2 else preview
     refreshed = await asyncio.wait_for(builder(**snap['arguments']), 90)
@@ -349,7 +503,7 @@ async def issue_locked(plan_id, plan_digest):
         args = snap['arguments']
         outcome['requirement_after'] = json.loads(await asyncio.wait_for(get_component_requirement(
             args['container_name'], args.get('source_container_name', args['product_name']), args['container_instance_id']), 45))
-        if issue_mode(snap) == 2:
+        if issue_mode(snap) in (1, 2):
             outcome['source_after'] = json.loads(await asyncio.wait_for(get_container_details(
                 args['source_container_name'], args['source_container_instance_id']), 45))
         outcome['actual_history'] = json.loads(await asyncio.wait_for(get_component_issue_history(
@@ -371,7 +525,7 @@ async def issue_locked(plan_id, plan_digest):
 
 @mcp.tool
 async def issue_components(plan_id: str, plan_digest: str) -> str:
-    """单次执行已保存的模式2/5投料、退料或替换计划。提交前重读余额和目标，参与容器共享占用；使用 reconcile_component_issue 核实原生历史。"""
+    """单次执行已保存的投料或模式5退换料计划。提交前重读目标、来源及适用余额；使用 reconcile_component_issue 核实原生历史。"""
     try:
         with attempt_lock(PLAN_DB, plan_id):
             from tools import production_reporting as p
@@ -454,7 +608,7 @@ async def reconcile_component_issue(plan_id: str, plan_digest: str) -> str:
             if payload['snapshot'].get('service') in CORRECTION_SERVICES:
                 from tools.component_corrections import correction_receipt
                 evidence = await asyncio.wait_for(correction_receipt(payload), 60)
-            elif issue_mode(payload['snapshot']) == 2:
+            elif issue_mode(payload['snapshot']) in (1, 2, 3, 4):
                 from tools.component_issue_bulk_receipts import planned_receipt
                 evidence = await asyncio.wait_for(planned_receipt(payload), 60)
             else:

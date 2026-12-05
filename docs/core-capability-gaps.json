@@ -84,8 +84,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "模式2支持单来源首次全量投料。模式5支持数量投料和退料后补投，按原生历史及需求核对净额。",
-      "missing": "模式1序列容器、3批号、4库存点仅有意图预览。模式2部分量与补投、第二数量和替代料投料仍缺执行闭环。退料后补投待现场验收。",
+      "current": "模式1支持首次完整单件序列投料。模式2/3/4支持所声明来源的完整量、部分量及补投。模式5支持数量投料、退料后补投及受限的首次完整双单位或替代料投料。",
+      "missing": "模式2/3/4退料后补投，以及替代料与双单位、部分量或来源追踪的组合仍未接入。本轮扩展待现场写入验收。外部库存由现场系统核对。",
       "contracts": [
         "Shopfloor/ComponentIssue",
         "Modeling/BOMs"
@@ -93,7 +93,9 @@
       "code": [
         "tools/component_issue.py",
         "tools/component_issue_plans.py",
-        "tools/component_issue_payload.py"
+        "tools/component_issue_payload.py",
+        "tools/component_issue_bulk.py",
+        "tools/component_issue_bulk_receipts.py"
       ],
       "next_step": "分模式补齐来源/批次/库存/替代关系及历史核对。"
     },
@@ -106,7 +108,7 @@
       "status": "partial",
       "priority": "P1",
       "current": "已接入模式5原生退料和替换，按原发料凭证准备，复用投料执行与历史核实。",
-      "missing": "新增写入待现场验收；带来源的退换料及ComponentDistribute未接入。",
+      "missing": "新增写入待现场验收。带来源或替代料实际历史的退换料，以及ComponentDistribute多目标分配仍未接入。",
       "contracts": [
         "Shopfloor/ComponentRemove",
         "Shopfloor/ComponentReplace",
@@ -379,8 +381,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "支持Spec文档关联查询、下载及通过目录工具维护Documents和DocumentSets。",
-      "missing": "文件上传及附加/移除仍待文件服务与附件身份核实。新增写入待现场验收。",
+      "current": "支持Spec文档关联、下载、Documents与DocumentSets维护。外部MCP已接入CreateDocuments文件上传及下载哈希核实。",
+      "missing": "已知MES部署上传目录缺失，现场非空上传待验收。现场已有附件的挂接和移除仍待事务身份及历史核实。",
       "contracts": [
         "Modeling/Documents",
         "Modeling/DocumentSets",
@@ -425,8 +427,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "已注册按容器读取过程计时历史。",
-      "missing": "暂停任务计时和停止计时需活动样本与持久目标/结束副作用证据。",
+      "current": "支持容器计时历史、当前未停止计时器及指定Spec过程计时器的原生StopTimer计划。",
+      "missing": "现场未找到运行中的容器计时样本，停止计时待写入验收。暂停任务计时仍缺隐式任务目标及副作用证据。",
       "contracts": [
         "Shopfloor/PauseTaskTimer",
         "Shopfloor/StopTimer",
