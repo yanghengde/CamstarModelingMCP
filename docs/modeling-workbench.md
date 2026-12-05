@@ -36,3 +36,9 @@
 2026-10-22 现场验证：WF-WM-900A/A 六步骤路线读取完整、当前检查未发现问题；同版本比较无差异；复制模板、步骤编辑后重新生成计划、CSV 映射预览成功；MO-100076435 首屏十个容器并成功翻至 offset=10；BOX-0001 返回一个关系节点和六条直接历史。没有执行任何业务写入。真实导入、非空多层关系、复杂路线配置以及跨系统并发冲突不在此次现场验收通过范围内。
 
 相关回归：155 项测试、2 项子测试通过；JavaScript 语法检查和 Git diff 空白检查通过。浏览器桌面与窄屏截图已检查，现场浏览器流程无脚本异常。独立预览服务用于验证，未重启用户正在运行的主服务。
+
+## Workflow 原生维护和复杂路线
+
+- `get_catalog_contract(entity="Workflows", maintenance=true)` 查看 WorkflowMaint 现场请求契约。选择值、原生维护和事件分别复用 `request_catalog_selection_values`、`update_catalog_maintenance` 和 `perform_catalog_maintenance_event`。普通 Workflows 的选择值沿用 `request_workflow_selection_values`。
+- `revise_catalog_item(entity="Workflows")` 从明确的源 ROR 创建后续版本，或者将既有版本设为当前记录版本。创建时显式提交新版配置，可提供完整的 `steps` 和 `gates`。线性路线模板复制仍使用 `preview_workflow_copy`。
+- `prepare_workflow_route_change` 预览子流程步骤、普通或返工路径、选择器、Gates 和调度的增量变更。使用当前版本和实际 InstanceID，集合项按名称或 ID 定位。使用既有 `execute_workflow_import_plan` 确认后单次提交，再通过 `reconcile_workflow_import_plan` 核对结构。接入的写入契约和实际业务生效结果分别验收。

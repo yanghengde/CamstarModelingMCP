@@ -1,5 +1,6 @@
 """Persist immutable, single-use workflow import plans before any write."""
 import asyncio
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
@@ -18,11 +19,12 @@ from config import CAMSTAR_BASE_URL, UPLOAD_MAX_BYTES, EXCEL_MAX_SHEETS
 PLAN_DB = Path(__file__).resolve().parents[1] / "data" / "import_plans.sqlite3"
 
 
+@contextmanager
 def _db():
     PLAN_DB.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(PLAN_DB)
-    db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, digest TEXT, payload TEXT, state TEXT, created REAL, outcome TEXT)")
-    return db
+    with closing(sqlite3.connect(PLAN_DB)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, digest TEXT, payload TEXT, state TEXT, created REAL, outcome TEXT)")
+        yield db
 
 
 def _stable(value):
@@ -47,6 +49,9 @@ def confirmation_summary(plan_id, digest):
     if not row or row[0] != digest or row[2] != "ready":
         return "计划无效或不可执行，请重新预览。"
     plan = json.loads(row[1])
+    if plan.get('kind') == 'route_change':
+        workflow = plan['workflows'][0]
+        return f"{workflow['name']}/{workflow['revision']}：{plan['warning']}\n{raw_json(workflow['body'])}"
     lines = [plan["warning"]]
     for workflow in plan["workflows"]:
         old_steps = []
@@ -182,7 +187,7 @@ async def preview_workflow_import(file_path: str, mapping_json: str) -> str:
 
 @mcp.tool
 async def execute_workflow_import_plan(plan_id: str, plan_digest: str) -> str:
-    """Execute the exact previously previewed workflow import plan after user confirmation. Single-use, expires in 1 hour. Recheck all targets/Specs before first write; reject changed state. No implicit retry/rollback; report each completed action and stop on first failure. Not a cross-request transaction."""
+    """Execute a previewed Workflow import, copy or advanced route change. Single-use, expires in 1 hour. Recheck targets before writing. Report completed actions and stop on failure."""
     with _db() as db:
         row = db.execute("SELECT digest,payload FROM plans WHERE id=?", (plan_id,)).fetchone()
     if not row or row[0] != plan_digest:
@@ -208,41 +213,49 @@ async def _execute_plan(plan_id, plan_digest):
             return raw_json({"error": "计划属于不同服务环境或缺少环境绑定；请在当前环境重新预览。"})
         db.execute("UPDATE plans SET state='running' WHERE id=?", (plan_id,))
     try:
-        ctx = ReadContext(600)
-        for workflow in plan["workflows"]:
-            identifier, before = await _existing(ctx, workflow["name"], workflow["revision"])
-            if identifier != workflow["id"] or before != workflow["before"]:
-                raise ValueError("路线在预览后发生变化，请重新预览")
-            for step in workflow["after_rows"]:
-                await ctx.resolve("Specs", {"Name": step["spec_name"], "Revision": step["spec_revision"], "InstanceId": step["spec_id"]})
-        for workflow in plan["workflows"]:
-            identifier = workflow["id"]
-            latest_id, latest = await _existing(ReadContext(), workflow["name"], workflow["revision"])
-            if latest_id != identifier or latest != workflow["before"]:
-                raise ValueError("写入前再次核对发现路线变化，已停止；之前路线的结果请查看日志。")
-            if not identifier:
-                await _write("POST", "/api/Workflows", {"name": workflow["name"], "revision": workflow["revision"], "description": workflow["description"]}, outcomes, plan_id, workflow)
-                found = await ctx.get("Workflows", params={"$filter": "Name eq '" + workflow["name"].replace("'", "''") + "' and Revision eq '" + workflow["revision"].replace("'", "''") + "'", "$top": 2})
-                rows = found.get("value", [])
-                if len(rows) != 1:
-                    raise ValueError("创建后无法唯一定位对象，停止执行")
-                identifier = rows[0]["InstanceID"]
-            for payload in workflow["payloads"]:
-                await _write("PUT", f"/api/Workflows/{identifier}", payload, outcomes, plan_id, workflow)
-            from tools.workflow_steps import _read_steps
-            actual = await _read_steps(identifier)
-            expected = [r["step_name"] for r in workflow["after_rows"]]
-            if not actual.get("standard_route_complete") or actual.get("standard_route") != expected:
-                raise ValueError("写入后路线顺序验证未通过，停止后续 Workflow")
-            actual_specs = {s["name"]: s.get("spec") for s in actual["steps"]}
-            if len(actual_specs) != len(expected) or any((actual_specs.get(r["step_name"]) or {}).get("Name") != r["spec_name"] or (actual_specs.get(r["step_name"]) or {}).get("Revision") != r["spec_revision"] for r in workflow["after_rows"]):
-                raise ValueError("写入后 Spec 引用验证未通过")
+        if plan.get('kind') == 'route_change':
+            from tools.workflow_route_edit import execute_route_plan
+            await execute_route_plan(plan['workflows'][0], outcomes, plan_id)
+        else:
+            await _execute_linear_workflows(plan, outcomes, plan_id)
         result = {"status": "verified", "actions": outcomes}
     except Exception as exc:
         result = {"status": "stopped", "error": str(exc), "actions": outcomes, "note": "已完成的写入不会自动回滚；不要自动重试，请核对现场状态。"}
     with _db() as db:
         db.execute("UPDATE plans SET state=?, outcome=? WHERE id=?", (result["status"], raw_json(result), plan_id))
     return raw_json(result)
+
+
+async def _execute_linear_workflows(plan, outcomes, plan_id):
+    ctx = ReadContext(600)
+    for workflow in plan["workflows"]:
+        identifier, before = await _existing(ctx, workflow["name"], workflow["revision"])
+        if identifier != workflow["id"] or before != workflow["before"]:
+            raise ValueError("路线在预览后发生变化，请重新预览")
+        for step in workflow["after_rows"]:
+            await ctx.resolve("Specs", {"Name": step["spec_name"], "Revision": step["spec_revision"], "InstanceId": step["spec_id"]})
+    for workflow in plan["workflows"]:
+        identifier = workflow["id"]
+        latest_id, latest = await _existing(ReadContext(), workflow["name"], workflow["revision"])
+        if latest_id != identifier or latest != workflow["before"]:
+            raise ValueError("写入前再次核对发现路线变化，已停止；之前路线的结果请查看日志。")
+        if not identifier:
+            await _write("POST", "/api/Workflows", {"name": workflow["name"], "revision": workflow["revision"], "description": workflow["description"]}, outcomes, plan_id, workflow)
+            found = await ctx.get("Workflows", params={"$filter": "Name eq '" + workflow["name"].replace("'", "''") + "' and Revision eq '" + workflow["revision"].replace("'", "''") + "'", "$top": 2})
+            rows = found.get("value", [])
+            if len(rows) != 1:
+                raise ValueError("创建后无法唯一定位对象，停止执行")
+            identifier = rows[0]["InstanceID"]
+        for payload in workflow["payloads"]:
+            await _write("PUT", f"/api/Workflows/{identifier}", payload, outcomes, plan_id, workflow)
+        from tools.workflow_steps import _read_steps
+        actual = await _read_steps(identifier)
+        expected = [r["step_name"] for r in workflow["after_rows"]]
+        if not actual.get("standard_route_complete") or actual.get("standard_route") != expected:
+            raise ValueError("写入后路线顺序验证未通过，停止后续 Workflow")
+        actual_specs = {s["name"]: s.get("spec") for s in actual["steps"]}
+        if len(actual_specs) != len(expected) or any((actual_specs.get(r["step_name"]) or {}).get("Name") != r["spec_name"] or (actual_specs.get(r["step_name"]) or {}).get("Revision") != r["spec_revision"] for r in workflow["after_rows"]):
+            raise ValueError("写入后 Spec 引用验证未通过")
 
 
 @mcp.tool
@@ -257,6 +270,10 @@ async def reconcile_workflow_import_plan(plan_id: str) -> str:
         return raw_json({"error": "计划环境与当前服务不一致或未绑定，不能跨环境核对。"})
     result = {"plan_id": plan_id, "plan_status": row[1], "workflows": [],
               "note": "只读现状核对，不代表执行归因或事务快照；不会重置计划、自动重试或证明所有配置一致。"}
+    if plan.get('kind') == 'route_change':
+        from tools.workflow_route_edit import reconcile_route_plan
+        result['workflows'] = [await reconcile_route_plan(plan['workflows'][0])]
+        return raw_json(result)
     ctx = ReadContext(600)
     from tools.workflow_steps import _read_steps
     for workflow in plan["workflows"]:

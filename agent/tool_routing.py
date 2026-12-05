@@ -194,6 +194,10 @@ def select_tools(all_tools: list[dict], messages: list[dict]) -> list[dict]:
         groups.add("reference")
     if "container" in groups and not re.search(r"query|inquiry|sql", context):
         groups.discard("query")
+    if "workflow" in groups and re.search(r"workflowmaint|升版|版本切换|切换.{0,8}(?:ror|当前版本)|变更包|原生维护", context, re.I):
+        groups.add("material")
+    if "workflow" in groups and re.search(r"路线变更|路线计划|复杂路线|关口|分支|返工路径|子(?:流程|工艺)|选择器|调度|gate|selector", context, re.I):
+        groups.add("excel")
     if "excel" in groups:
         groups.add("workflow")
     write_groups = set(groups) if wants_write else set()

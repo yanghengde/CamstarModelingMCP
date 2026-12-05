@@ -41,7 +41,7 @@ def _unique_object(pairs):
     return result
 
 
-def _normalize(value, schema, schemas, path, *, strict=False):
+def _normalize(value, schema, schemas, path, *, strict=False, odata_deltas=False):
     if "$ref" in schema:
         if strict and not schema["$ref"].startswith("#/components/schemas/"):
             raise ValueError(f"{path} 使用了不支持的 schema 引用。")
@@ -59,6 +59,11 @@ def _normalize(value, schema, schemas, path, *, strict=False):
         if not isinstance(value, dict):
             raise ValueError(f"{path} 须为 JSON 对象。")
         props = schema.get("properties", {})
+        if odata_deltas and "@odata.type" in value:
+            variants = schema.get("x-odata-types", {})
+            if value["@odata.type"] not in variants:
+                raise ValueError(f"{path} 的 OData 类型不在已核实的契约中。")
+            props = {**props, **variants[value["@odata.type"]], "@odata.type": {"type": "string"}}
         canonical = {key.casefold(): key for key in props}
         result = {}
         for key, item in value.items():
@@ -70,14 +75,14 @@ def _normalize(value, schema, schemas, path, *, strict=False):
                 raise ValueError(f"{location} 为只读字段；请仅提交要修改的字段。")
             if field in result:
                 raise ValueError(f"{location} 重复。")
-            if strict and field.casefold().endswith("-expanded"):
+            if strict and not odata_deltas and field.casefold().endswith("-expanded"):
                 raise ValueError(f"{location} 为展开字段；请提交原始引用字段。")
-            result[field] = _normalize(item, props[field], schemas, location, strict=strict)
+            result[field] = _normalize(item, props[field], schemas, location, strict=strict, odata_deltas=odata_deltas)
         return result
     if kind == "array":
         if not isinstance(value, list):
             raise ValueError(f"{path} 须为数组。")
-        return [_normalize(item, schema["items"], schemas, f"{path}[{i}]", strict=strict)
+        return [_normalize(item, schema["items"], schemas, f"{path}[{i}]", strict=strict, odata_deltas=odata_deltas)
                 for i, item in enumerate(value)]
     valid = {
         "boolean": lambda: type(value) is bool,
@@ -116,11 +121,12 @@ def build_update_payload(entity, fields, body_json=None, *, allow_empty=False):
     return normalize_modeling_payload(entity, payload, schema, schemas)
 
 
-def normalize_modeling_payload(entity, payload, schema, schemas, *, strict=False, allow_object_to_change=False):
+def normalize_modeling_payload(entity, payload, schema, schemas, *, strict=False,
+                               allow_object_to_change=False, odata_deltas=False):
     ror_schema = next((value for key, value in schema.get('properties', {}).items() if key.casefold() == 'useror'), {})
     if any(key.casefold() == "useror" for key in payload) and ror_schema.get('type') != 'array':
         raise ValueError("根对象 UseRor/useROR 不属于普通更新范围（此前整对象写入曾报 __useROR 错误）；"
                          "请省略。引用内 useROR 与根字段不同；修改当前版本须明确 isRevOfRcd。")
     if not allow_object_to_change and any(key.casefold() == "objecttochange" for key in payload):
         raise ValueError("根对象 ObjectToChange 不可回传；更新目标由 key 指定，不能在请求体改写。")
-    return _normalize(payload, schema, schemas, entity, strict=strict)
+    return _normalize(payload, schema, schemas, entity, strict=strict, odata_deltas=odata_deltas)

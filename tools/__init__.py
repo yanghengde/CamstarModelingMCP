@@ -105,6 +105,7 @@ from tools import quality_inspection_event
 from tools import read_orchestration
 from tools import spec_context, spec_versions, spec_maintenance
 from tools import operation_maintenance
+from tools import workflow_route_edit
 
 
 def get_tool_func(name: str):
@@ -134,7 +135,7 @@ def get_tool_func(name: str):
     orchestration_tool = getattr(read_orchestration, name, None)
     if orchestration_tool is not None:
         return orchestration_tool
-    for module in (spec_context, spec_versions, spec_maintenance, operation_maintenance):
+    for module in (spec_context, spec_versions, spec_maintenance, operation_maintenance, workflow_route_edit):
         func = getattr(module, name, None)
         if func is not None:
             return func

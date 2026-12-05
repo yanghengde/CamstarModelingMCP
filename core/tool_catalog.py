@@ -263,6 +263,7 @@ TOOL_POLICIES = {
     "check_modeling_integrity": ToolPolicy("workflow"),
     "compare_modeling_versions": ToolPolicy("workflow"),
     "preview_workflow_copy": ToolPolicy("workflow"),
+    "prepare_workflow_route_change": ToolPolicy("workflow"),
     "reconcile_workflow_import_plan": ToolPolicy("excel"),
     "get_container_genealogy": ToolPolicy("container"),
     "get_container_trace": ToolPolicy("container"),

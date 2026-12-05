@@ -15,15 +15,16 @@ ExtendedEntity = Literal[
     'ProductFamilies', 'Parts', 'PartFamilies', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs',
     'BillTypes', 'SubstitutionReasons',
 ]
-CatalogEntity = ExtendedEntity | Literal['Products', 'ProductTypes', 'BOMs']
+CatalogEntity = ExtendedEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
 BrowsableEntity = ExtendedEntity | Literal['BOMs']
-RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs']
+RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows']
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
     'BOMs': 'BOMMaint', 'ERPBOMs': 'ERPBOMMaint', 'ResourceBOMs': 'ResourceBOMMaint',
     'BillTypes': 'BillTypeMaint', 'SubstitutionReasons': 'SubstitutionReasonMaint',
+    'Workflows': 'WorkflowMaint',
 }
 REVISIONED = {*get_args(RevisionEntity), 'BOMs'}
 ROUTES = {
@@ -194,8 +195,10 @@ async def request_catalog_selection_values(
         if maintenance:
             return await native.invoke(_native_service(entity), 'selection_values', fields,
                                        selection_values_expression=selection_values_expression)
-        if entity in ('Products', 'ProductTypes'):
-            raise ValueError('请选择 request_product_selection_values 或 request_producttype_selection_values。')
+        existing = {'Products': 'request_product_selection_values', 'ProductTypes': 'request_producttype_selection_values',
+                    'Workflows': 'request_workflow_selection_values'}
+        if entity in existing:
+            raise ValueError('请选择 ' + existing[entity] + '。')
         contract = await _contract(entity, 'selection_values')
         method, path, op, _ = contract
         body = _body(entity, fields, contract) if fields is not None else None
@@ -276,8 +279,13 @@ async def revise_catalog_item(
             if not fields or any(k.casefold() in {'name', 'revision', 'isrevofrcd'} for k in fields):
                 raise ValueError('请提供明确的新版本配置，身份和 ROR 字段由工具设置。')
             contract = await _contract(entity, 'revise')
-            body = _body(entity, {'name': name, 'revision': revision, 'isRevOfRcd': False, **fields},
-                         contract, require_fields=True)
+            payload = {'name': name, 'revision': revision, 'isRevOfRcd': False, **fields}
+            if entity == 'Workflows':
+                from tools.workflow_route_edit import normalize_workflow_revision, resolve_route_references
+                body = normalize_workflow_revision(payload, contract)
+                await resolve_route_references(ReadContext(), body)
+            else:
+                body = _body(entity, payload, contract, require_fields=True)
             if await _find(entity, name, revision):
                 raise ValueError('目标版本已存在。')
             method, path, _, _ = contract
@@ -344,6 +352,10 @@ def _check_specialized_actions(entity, fields):
         raise ValueError('objectChanges 须为 JSON 对象。')
     if entity == 'BOMs':
         raise ValueError('标准 BOM 内容维护使用 prepare_bom_change。')
+    if entity == 'Workflows' and any(k.casefold() in {
+        'steps', 'steps-expanded', 'gates', 'gates-expanded', 'firststep', 'schedulingroute', 'revision', 'isrevofrcd',
+    } for k in changes):
+        raise ValueError('Workflow 路线修改和版本维护分别使用其专用入口。')
     if entity == 'Products' and any(k.casefold() in ('bom', 'isrevofrcd', 'revision') for k in changes):
         raise ValueError('产品 BOM 关联及升版分别使用其专用工具。')
     if len(fields) == 1:
