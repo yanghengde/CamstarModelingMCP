@@ -33,6 +33,26 @@ def test_empty_offset_and_invalid_bounds(monkeypatch):
     mock.assert_not_called()
 
 
+def test_resource_group_list_and_detail(monkeypatch):
+    group = {'Name': "O'Brien", 'InstanceID': 'g', 'Entries': [{'InstanceID': 'r'}]}
+    mock = AsyncMock(side_effect=[
+        json.dumps({'value': [group], '@odata.nextLink': 'next'}),
+        json.dumps({'value': [group]}),
+        json.dumps(group),
+    ])
+    monkeypatch.setattr(process_context, 'request', mock)
+    page = run(resources.list_resource_groups("O'Brien", offset=2, limit=5))
+    assert page['groups'] == [group] and page['next_offset'] == 3
+    assert mock.call_args.args == ('GET', '/api/ResourceGroups')
+    assert mock.call_args.kwargs['params']['$filter'] == "Name eq 'O''Brien'"
+    detail = run(resources.get_resource_group_details(name="O'Brien"))
+    assert detail['complete'] and detail['data'] == group
+    assert mock.call_args.args == ('GET', '/api/ResourceGroups/g')
+    assert {'list_resource_groups', 'get_resource_group_details'} <= set(
+        run(load_tool_group('resource'))['tools']
+    )
+
+
 def test_errors_and_unknown_fields(monkeypatch):
     mock = AsyncMock(return_value='HTTP failure')
     monkeypatch.setattr(process_context, 'request', mock)

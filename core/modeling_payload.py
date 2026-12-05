@@ -41,9 +41,14 @@ def _unique_object(pairs):
     return result
 
 
-def _normalize(value, schema, schemas, path):
+def _normalize(value, schema, schemas, path, *, strict=False):
     if "$ref" in schema:
+        if strict and not schema["$ref"].startswith("#/components/schemas/"):
+            raise ValueError(f"{path} 使用了不支持的 schema 引用。")
         schema = schemas[schema["$ref"].rsplit("/", 1)[-1]]
+    if strict and (schema.get("type") not in {"object", "array", "boolean", "integer", "number", "string"}
+                   or any(key in schema for key in ("allOf", "oneOf", "anyOf", "not"))):
+        raise ValueError(f"{path} 的 schema 类型未得到支持。")
     if value is None:
         # Reference nulls are used for explicit unlinking in Modeling APIs.
         if schema.get("nullable") or schema.get("type") == "object":
@@ -65,12 +70,14 @@ def _normalize(value, schema, schemas, path):
                 raise ValueError(f"{location} 为只读字段；请仅提交要修改的字段。")
             if field in result:
                 raise ValueError(f"{location} 重复。")
-            result[field] = _normalize(item, props[field], schemas, location)
+            if strict and field.casefold().endswith("-expanded"):
+                raise ValueError(f"{location} 为展开字段；请提交原始引用字段。")
+            result[field] = _normalize(item, props[field], schemas, location, strict=strict)
         return result
     if kind == "array":
         if not isinstance(value, list):
             raise ValueError(f"{path} 须为数组。")
-        return [_normalize(item, schema["items"], schemas, f"{path}[{i}]")
+        return [_normalize(item, schema["items"], schemas, f"{path}[{i}]", strict=strict)
                 for i, item in enumerate(value)]
     valid = {
         "boolean": lambda: type(value) is bool,
@@ -106,10 +113,14 @@ def build_update_payload(entity, fields, body_json=None, *, allow_empty=False):
             payload[keys.get(key.casefold(), key)] = value
     if not payload and not allow_empty:
         raise ValueError("未提供变更字段；请提交明确的最小变更。")
-    ror_schema = next((value for key, value in schema['properties'].items() if key.casefold() == 'useror'), {})
+    return normalize_modeling_payload(entity, payload, schema, schemas)
+
+
+def normalize_modeling_payload(entity, payload, schema, schemas, *, strict=False):
+    ror_schema = next((value for key, value in schema.get('properties', {}).items() if key.casefold() == 'useror'), {})
     if any(key.casefold() == "useror" for key in payload) and ror_schema.get('type') != 'array':
         raise ValueError("根对象 UseRor/useROR 不属于普通更新范围（此前整对象写入曾报 __useROR 错误）；"
                          "请省略。引用内 useROR 与根字段不同；修改当前版本须明确 isRevOfRcd。")
     if any(key.casefold() == "objecttochange" for key in payload):
         raise ValueError("根对象 ObjectToChange 不可回传；更新目标由 key 指定，不能在请求体改写。")
-    return _normalize(payload, schema, schemas, entity)
+    return _normalize(payload, schema, schemas, entity, strict=strict)

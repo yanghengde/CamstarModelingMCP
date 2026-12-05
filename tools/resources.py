@@ -31,7 +31,19 @@ def fail(out, message):
 @mcp.tool
 async def list_resources(name: str = '', offset: int = 0, limit: int = 20) -> str:
     """分页读取设备资源配置；name 为可选精确名称。检查 has_more/complete，不将空页视为全库为空。"""
-    out = result('Modeling/Resources')
+    return await _list_configuration('Resources', 'resources', name, offset, limit)
+
+
+@mcp.tool
+async def list_resource_groups(name: str = '', offset: int = 0, limit: int = 20) -> str:
+    """分页读取 Modeling 资源组，name 可按精确名称筛选，使用 next_offset 继续读取。"""
+    return await _list_configuration('ResourceGroups', 'groups', name, offset, limit)
+
+
+async def _list_configuration(entity, result_key, name, offset, limit):
+    out = {'source': f'Modeling/{entity}', 'complete': True, 'warnings': []}
+    if entity in {'Resources', 'ResourceGroups'}:
+        out['note'] = NOTE
     if not 1 <= limit <= 100 or offset < 0:
         fail(out, 'limit 应为 1..100，offset >= 0。')
         return raw_json(out)
@@ -39,13 +51,32 @@ async def list_resources(name: str = '', offset: int = 0, limit: int = 20) -> st
     if name.strip():
         params['$filter'] = "Name eq '" + name.strip().replace("'", "''") + "'"
     try:
-        data = await ReadContext().get('Resources', params=params)
+        data = await ReadContext(1).get(entity, params=params)
         rows = data.get('value')
         if not isinstance(rows, list):
             raise ValueError('响应缺少 value 列表。')
         more = len(rows) > limit or _has_next_link(data)
-        out.update(resources=rows[:limit], offset=offset, limit=limit, has_more=more,
-                   next_offset=offset + limit if more else None, complete=not more and offset == 0)
+        page = rows[:limit]
+        out.update({result_key: page}, offset=offset, limit=limit, has_more=more,
+                   next_offset=offset + len(page) if more and page else None, complete=not more and offset == 0)
+        if more and not page:
+            fail(out, '服务返回空页及后续页标记，无法从当前 offset 继续。')
+    except ValueError as error:
+        fail(out, error)
+    return raw_json(out)
+
+
+@mcp.tool
+async def get_resource_group_details(name: str = '', instance_id: str | None = None) -> str:
+    """按精确名称或 InstanceID 读取单个资源组配置，返回原生字段和直接关联。"""
+    out = result('Modeling/ResourceGroups')
+    try:
+        data = await ReadContext(2).resolve(
+            'ResourceGroups', reference(name, instance_id), revisioned=False,
+        )
+        out['data'] = data
+        if _has_next_link(data):
+            fail(out, '资源组响应包含后续页，直接关联可能不完整。')
     except ValueError as error:
         fail(out, error)
     return raw_json(out)

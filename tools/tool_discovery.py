@@ -41,7 +41,7 @@ async def load_tool_group(
 
     workflow=routes/steps; spec=specifications; operation=operations;
     product=products; mfgorder=orders; container=execution/status/history;
-    collection=definition/point/group maintenance, Spec binding, sampling preview/submission/history/verification; material=BOM/material requirements/version comparison; resource=equipment/groups/spec resource context; reference=UOM units/levels/numbering/lines/types; query=general Inquiry; excel=import.
+    collection=definition/point/group maintenance, Spec binding, sampling preview/submission/history/verification; material=BOM/material requirements/version comparison; resource=factory modeling, equipment/groups/spec resource context; reference=UOM units/levels/numbering/lines/types; query=general Inquiry; excel=import.
     include_writes exposes write definitions only, never authorizes execution.
     """
     names = [name for name, policy in TOOL_POLICIES.items()
@@ -61,7 +61,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
     Read-only local registry and audit snapshot inspection, never executes a business tool.
     """
     registered = {tool.name: tool for tool in await mcp.list_tools()}
-    labels = {'quality': '质量、NCR、CAPA、检验与抽样/SPC', 'collection': '数据采集定义、参数维护与采集执行', 'material': 'BOM 与用料', 'resource': '设备资源与工序资源配置', 'workflow': '工艺路线', 'spec': '规格与工序配置', 'operation': '操作定义',
+    labels = {'quality': '质量、NCR、CAPA、检验与抽样/SPC', 'collection': '数据采集定义、参数维护与采集执行', 'material': 'BOM 与用料', 'resource': '工厂建模、设备资源与工序资源配置', 'workflow': '工艺路线', 'spec': '规格与工序配置', 'operation': '操作定义',
               'product': '产品', 'mfgorder': '工单及现场进度', 'container': '容器与生产事务',
               'reference': '基础资料与原因码', 'query': '查询服务', 'excel': '表格导入', 'system': '系统与能力发现'}
     disabled = DISABLED_MODELING_PATCH_TOOLS
