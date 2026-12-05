@@ -1,5 +1,6 @@
 """Shared interfaces for catalog Modeling entities with verified contracts."""
 import json
+from datetime import datetime
 from typing import Literal, get_args
 
 from core.http_client import request
@@ -105,6 +106,28 @@ INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderPro
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
 WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
 ROUTING_ENTITIES = frozenset(get_args(RoutingCatalog))
+MAINTENANCE_REQUIREMENTS = frozenset({'DateReqs', 'RecurringDateReqs', 'ThruputReqs'})
+MAINTENANCE_ENTITIES = frozenset(get_args(MaintenanceConfiguration))
+MAINTENANCE_NOTIFICATION_FIELDS = ('dueEmailTarget', 'pendingEmailTarget', 'pastDueEmailTarget')
+MAINTENANCE_REFERENCES = {
+    'maintenanceReason': 'MaintenanceReasons', 'bom': 'ResourceBOMs', 'dataCollectionDef': 'DataCollectionDefs',
+    'documentSet': 'DocumentSets', 'eSigRequirement': 'ESigRequirements', 'jobModel': 'JobModels',
+    'uom': 'UOMs', 'uoM2': 'UOMs',
+}
+MAINTENANCE_READBACK_FIELDS = {
+    'description': 'Description', 'notes': 'Notes',
+    'stdSetupTime': 'StdSetupTime', 'stdSetupLaborTime': 'StdSetupLaborTime', 'resourceGroup': 'ResourceGroup',
+    'scheduleDate': 'ScheduleDate', 'seedDate': 'SeedDate', 'endDate': 'EndDate', 'frequency': 'Frequency',
+    'recurringDatePattern': 'RecurringDatePattern', 'recurringDateType': 'RecurringDateType', 'timeZone': 'TimeZone',
+    'dayOfMonth': 'DayOfMonth', 'dayOfWeek': 'DayOfWeek', 'monthOfYear': 'MonthOfYear', 'occurrences': 'Occurrences',
+    'qty': 'Qty', 'qty2': 'Qty2', 'warningQty': 'WarningQty', 'warningQty2': 'WarningQty2',
+    'toleranceQty': 'ToleranceQty', 'toleranceQty2': 'ToleranceQty2',
+    'warningPeriod': 'WarningPeriod', 'tolerancePeriod': 'TolerancePeriod',
+    'uom': 'UOM', 'uoM2': 'UOM2', 'bom': 'BOM', 'dataCollectionDef': 'DataCollectionDef',
+    'documentSet': 'DocumentSet', 'eSigRequirement': 'ESigRequirement', 'jobModel': 'JobModel',
+    'maintenanceReason': 'MaintenanceReason', 'enforceChecklistSequence': 'EnforceChecklistSequence',
+    'dueEmailText': 'DueEmailText', 'pendingEmailText': 'PendingEmailText', 'pastDueEmailText': 'PastDueEmailText',
+}
 ROUTING_DETAILS = {
     'SchedulingRoutes': 'routeSteps', 'ERPRoutes': 'routeSteps',
     'BillOfProcesses': 'billOfProcessOverrides', 'ProductionProcesses': 'eProcedureDetails',
@@ -121,7 +144,7 @@ DELTA_COLLECTIONS = {
     'ElectronicProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'MfgOrderProcedures': ('eProcedureDetails', 'eProcedureVariantDetails'),
     'TaskLists': ('tasks', 'variantTasks'), 'MfgOrderTaskLists': ('tasks', 'variantTasks'),
-    'DateReqs': ('checklist',), 'RecurringDateReqs': ('checklist',), 'ThruputReqs': ('checklist',),
+    **{entity: ('checklist', *MAINTENANCE_NOTIFICATION_FIELDS) for entity in MAINTENANCE_REQUIREMENTS},
     'ProductionProcesses': ('eProcedureDetails', 'eProcedureVariantDetails'), 'BillOfProcesses': ('billOfProcessOverrides',),
     'ChecklistTemplates': ('checklistEntries',),
     'CarrierGroups': ('entries', 'groups'), 'ToolPlans': ('details',),
@@ -135,7 +158,7 @@ DELTA_COLLECTIONS = {
     'Vendors': ('vendorItems',), 'OrderTypes': ('issueConditions',),
 }
 DETAIL_COLLECTIONS = {
-    entity: {field: field[0].upper() + field[1:] for field in fields}
+    entity: {field: field[0].upper() + field[1:] for field in fields if field not in MAINTENANCE_NOTIFICATION_FIELDS}
     for entity, fields in DELTA_COLLECTIONS.items() if entity not in IDENTITY_ENTITIES
 }
 DETAIL_COLLECTIONS['ProductionProcesses'].pop('eProcedureVariantDetails')
@@ -331,6 +354,11 @@ def _body(entity, fields, contract, *, require_fields=False):
         if entity == 'ProductionProcesses':
             _validate_execution_mode(payload)
         _validate_catalog_detail_rows(ROUTING_DETAILS[entity], payload, method, schema, schemas)
+    elif entity in MAINTENANCE_ENTITIES and not path.endswith('/RequestSelectionValues'):
+        _validate_maintenance_fields(entity, payload)
+        if entity in MAINTENANCE_REQUIREMENTS:
+            for collection in DELTA_COLLECTIONS[entity]:
+                _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         for collection in collections:
@@ -358,6 +386,28 @@ def _validate_execution_mode(payload):
         raise ValueError('executionMode 须为 1（顺序执行）或 2（非顺序执行）。')
 
 
+def _maintenance_datetime(value, field):
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is not None:
+            return parsed
+    except (TypeError, ValueError):
+        pass
+    raise ValueError(f'{field} 须使用含时区的 ISO 8601 日期时间。')
+
+
+def _validate_maintenance_fields(entity, payload):
+    for field in ('scheduleDate', 'seedDate', 'endDate'):
+        if payload.get(field) is not None:
+            _maintenance_datetime(payload[field], field)
+    if entity == 'RecurringDateReqs' and payload.get('frequency') is not None and payload['frequency'] <= 0:
+        raise ValueError('周期保养频率 frequency 须大于零。')
+    for field in ('stdSetupTime', 'stdSetupLaborTime', 'warningPeriod', 'tolerancePeriod', 'occurrences',
+                  'qty', 'qty2', 'warningQty', 'warningQty2', 'toleranceQty', 'toleranceQty2'):
+        if payload.get(field) is not None and payload[field] < 0:
+            raise ValueError(f'{field} 须为非负数。')
+
+
 def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, *, max_rows=None):
     item_ref = schema.get('properties', {}).get(collection, {}).get('items', {}).get('$ref', '')
     required = set(schemas.get(item_ref.rsplit('/', 1)[-1], {}).get('required', ()))
@@ -380,6 +430,12 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
             raise ValueError(f'{collection} 的 change 须提供变更字段。')
         elif action == 'delete' and delta.get('value') is not None:
             raise ValueError(f'{collection} 的 delete 只接受行定位信息。')
+    if collection == 'checklist' and any(
+        {'employee', 'txnDate', 'comments'} & row.keys()
+        for row in [*additions, *(delta.get('value') for delta in deltas)]
+        if isinstance(row, dict)
+    ):
+        raise ValueError('检查表员工、事务日期及完工备注由 CompleteMaintenance 事务记录。')
     row_names = set()
     for row in additions:
         if not isinstance(row, dict) or not row:
@@ -387,11 +443,14 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
         missing = required - {key for key, value in row.items() if value is not None}
         if missing:
             raise ValueError(f'{collection} 新增行缺少 ' + ', '.join(sorted(missing)))
-        if 'name' in required:
-            name = _nonempty(row['name'], '明细名称').casefold()
+        identity_field = 'checklistId' if collection == 'checklist' else 'name'
+        if identity_field in required:
+            name = _nonempty(row[identity_field], '明细标识').casefold()
             if name in row_names:
                 raise ValueError(f'{collection} 同一次提交中新增的明细名称不能重复。')
             row_names.add(name)
+        if collection == 'checklist' and 'instruction' in required:
+            _nonempty(row['instruction'], '检查表说明')
 
 
 async def _check_procedure_task_lists(entity, payload, target=None):
@@ -447,6 +506,9 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in MAINTENANCE_ENTITIES:
+        await _check_maintenance_references(entity, payload, target)
+        return
     if entity not in ROUTING_ENTITIES:
         await _check_procedure_task_lists(entity, payload, target)
         return
@@ -466,17 +528,51 @@ async def _check_catalog_references(entity, payload, target=None):
     supplied = [(row, field, catalog) for row, field, catalog in references if row.get(field) is not None]
     ctx = ReadContext(2 * len(supplied))
     for row, field, catalog in supplied:
-        row[field] = await _resolve_routing_reference(ctx, catalog, row[field])
+        row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
 
 
-async def _resolve_routing_reference(ctx, entity, ref):
+async def _check_maintenance_references(entity, payload, target):
+    if entity == 'RecurringDateReqs' and {'seedDate', 'endDate'} & payload.keys():
+        seed = payload.get('seedDate', (target or {}).get('SeedDate'))
+        end = payload.get('endDate', (target or {}).get('EndDate'))
+        if seed and end and _maintenance_datetime(end, 'endDate') < _maintenance_datetime(seed, 'seedDate'):
+            raise ValueError('周期保养结束日期不能早于起始日期。')
+    if entity == 'Setups':
+        root_fields = {'resourceGroup': 'ResourceGroups', 'documentSet': 'DocumentSets'}
+    elif entity in MAINTENANCE_REQUIREMENTS:
+        root_fields = MAINTENANCE_REFERENCES
+    else:
+        return
+    supplied = [(payload, field, catalog) for field, catalog in root_fields.items() if payload.get(field) is not None]
+    checklist = list(payload.get('checklist') or ())
+    checklist += [delta['value'] for delta in payload.get('checklist-Expanded') or () if delta.get('value')]
+    for row in checklist:
+        for field, catalog in (('dataCollectionDef', 'DataCollectionDefs'), ('employeeGroup', 'EmployeeGroups')):
+            if row.get(field) is not None:
+                supplied.append((row, field, catalog))
+    recipients = [
+        ref for field in MAINTENANCE_NOTIFICATION_FIELDS
+        for ref in (payload.get(field) or ())
+    ]
+    recipients.extend(
+        delta['value'] for field in MAINTENANCE_NOTIFICATION_FIELDS
+        for delta in (payload.get(field + '-Expanded') or ()) if delta.get('value')
+    )
+    ctx = ReadContext(2 * (len(supplied) + len(recipients)))
+    for row, field, catalog in supplied:
+        row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+    for ref in recipients:
+        ref.update(await _resolve_catalog_reference(ctx, 'EMailNotifications', ref))
+
+
+async def _resolve_catalog_reference(ctx, entity, ref):
     name, revision, instance_id = ref.get('name'), ref.get('revision'), ref.get('instanceId')
     use_ror = ref.get('useROR') is True
     if name is not None:
         _nonempty(name, '引用名称')
     if instance_id is not None:
         identifier(instance_id)
-    revisioned = entity in REVISIONED or entity in ('Specs', 'ProcessLists')
+    revisioned = entity in REVISIONED or entity in ('Specs', 'ProcessLists', 'DataCollectionDefs')
     if use_ror:
         if not revisioned or not name or instance_id is not None or revision is not None:
             raise ValueError(f'{entity} 的当前版本引用须使用 name 和 useROR=true。')
@@ -488,7 +584,11 @@ async def _resolve_routing_reference(ctx, entity, ref):
         _nonempty(revision, '引用版本')
     if not instance_id and (not name or revisioned and not revision):
         raise ValueError(f'{entity} 引用须提供实际 ID 或明确的名称与版本。')
-    item = await ctx.resolve(entity, reference(name or '', instance_id, revision), revisioned=revisioned)
+    target = reference(name or '', instance_id, revision)
+    if entity in IDENTITY_ENTITIES:
+        item = await _identity_record(entity, target, (*IDENTITY_FIELDS, 'IsFrozen'))
+    else:
+        item = await ctx.resolve(entity, target, revisioned=revisioned)
     if item.get('IsFrozen') is True:
         raise ValueError(f'{entity} 引用的对象已冻结。')
     verified = {**ref, 'name': item['Name'], 'instanceId': identifier(item['InstanceID'])}
@@ -538,7 +638,7 @@ async def _expand_catalog_details(ctx, entity, base, fields):
 async def _submit(entity, method, path, body, *, instance_id=None, name=None, revision=None):
     response = await request(method, path, body=body, response_formatter=raw_json)
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
-    verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES
+    verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or entity in MAINTENANCE_ENTITIES
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
     if response.startswith(('❌', 'Error')):
@@ -580,17 +680,39 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                 fields = {'name': 'Name', 'revision': 'Revision', 'executionMode': 'ExecutionMode',
                           'isRevOfRcd': 'IsRevOfRcd', 'prerequisiteTaskList': 'PrerequisiteTaskList',
                           'product': 'Product'}
-                checks = {field: field in result['readback'] and _catalog_value_matches(result['readback'][field], body[key])
+                if entity in MAINTENANCE_ENTITIES:
+                    fields.update(MAINTENANCE_READBACK_FIELDS)
+                checks = {field: field in result['readback'] and _readback_matches(key, result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
                 if checks:
                     result['field_checks'] = checks
                     if not all(checks.values()):
                         result['readback_required'] = True
+                if entity in MAINTENANCE_REQUIREMENTS:
+                    collections = [field[0].upper() + field[1:] for field in MAINTENANCE_NOTIFICATION_FIELDS
+                                   if field in body or field + '-Expanded' in body]
+                    if collections:
+                        result['notification_readback_complete'] = all(
+                            isinstance(result['readback'].get(field), list)
+                            and not result['readback'].get(f'{field}@odata.nextLink')
+                            and not _has_next_link(result['readback'][field]) for field in collections
+                        )
+                        if not result['notification_readback_complete']:
+                            result['readback_required'] = True
     except ValueError as exc:
         result['readback_error'] = str(exc)
         if verifies_revision:
             result['readback_required'] = True
     return raw_json(result)
+
+
+def _readback_matches(key, actual, requested):
+    if key in ('scheduleDate', 'seedDate', 'endDate') and actual is not None and requested is not None:
+        try:
+            return _maintenance_datetime(actual, key) == _maintenance_datetime(requested, key)
+        except ValueError:
+            return False
+    return _catalog_value_matches(actual, requested)
 
 
 @mcp.tool

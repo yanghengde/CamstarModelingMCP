@@ -365,6 +365,73 @@ def test_production_process_preserves_native_list_failure_and_does_not_submit(mo
     submit.assert_not_awaited()
 
 
+def test_date_maintenance_validates_checklist_and_notification_references(monkeypatch):
+    string = {'type': 'string'}
+    ref = {'type': 'object', 'properties': {'name': string, 'revision': string}}
+    checklist = {'type': 'object', 'required': ['checklistId', 'instruction'], 'properties': {
+        'checklistId': string, 'instruction': string, 'dataCollectionDef': ref, 'txnDate': string,
+    }}
+    schema = {'type': 'object', 'required': ['name', 'revision', 'maintenanceReason', 'scheduleDate'], 'properties': {
+        'name': string, 'revision': string, 'maintenanceReason': ref, 'scheduleDate': string, 'bom': ref,
+        'checklist': {'type': 'array', 'items': {'$ref': '#/components/schemas/Checklist'}},
+        'dueEmailTarget-Expanded': {'type': 'array', 'items': {'type': 'object', 'properties': {
+            'listItemAction': string, 'value': ref,
+        }}},
+    }}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=(
+        'POST', '/api/DateReqs', op, {'Checklist': checklist},
+    )))
+    monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
+    resolve = AsyncMock(side_effect=[
+        {'Name': 'PM', 'InstanceID': ID},
+        {'Name': 'Parts', 'Revision': 'A', 'InstanceID': ID},
+        {'Name': 'Measure', 'Revision': 'A', 'InstanceID': ID},
+        {'Name': 'Notify', 'InstanceID': ID},
+    ])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    checks = [{'checklistId': 'Check1', 'instruction': 'Verify condition',
+               'dataCollectionDef': {'name': 'Measure', 'revision': 'A'}}]
+    fields = {'name': 'Daily', 'revision': 'A', 'maintenanceReason': {'name': 'PM'},
+              'scheduleDate': '2026-12-06T08:00:00+08:00', 'checklist': checks,
+              'bom': {'name': 'Parts', 'revision': 'A'},
+              'dueEmailTarget-Expanded': [{'listItemAction': 'add', 'value': {'name': 'Notify'}}]}
+    run(catalog.create_catalog_item('DateReqs', fields))
+    body = submit.await_args.args[3]
+    assert [call.args[0] for call in resolve.await_args_list] == [
+        'MaintenanceReasons', 'ResourceBOMs', 'DataCollectionDefs', 'EMailNotifications',
+    ]
+    assert body['checklist'][0]['dataCollectionDef']['revision'] == 'A'
+    assert body['dueEmailTarget-Expanded'][0]['value']['instanceId'] == ID
+    assert run(catalog.create_catalog_item('DateReqs', {
+        **fields, 'scheduleDate': '2026-12-06T08:00:00',
+    }))['submission_state'] == 'not_submitted'
+    assert 'CompleteMaintenance' in run(catalog.create_catalog_item('DateReqs', {
+        **fields, 'checklist': [{**checks[0], 'txnDate': fields['scheduleDate']}],
+    }))['error']
+    submit.assert_awaited_once()
+
+
+def test_recurring_maintenance_partial_update_checks_existing_seed_date():
+    with pytest.raises(ValueError, match='结束日期'):
+        asyncio.run(catalog._check_catalog_references('RecurringDateReqs',
+            {'endDate': '2026-12-06T07:00:00+08:00'}, {'SeedDate': '2026-12-06T00:00:00Z'}))
+
+
+def test_date_requirement_compares_schedule_instant_on_readback(monkeypatch):
+    read = AsyncMock(return_value={'InstanceID': ID, 'Name': 'Daily', 'Revision': 'A',
+                                  'ScheduleDate': '2026-12-06T00:00:00Z'})
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', read)
+    write = AsyncMock(return_value='✅ PUT succeeded (HTTP 204, empty body).')
+    monkeypatch.setattr(catalog, 'request', write)
+    result = run(catalog._submit('DateReqs', 'PUT', '/api/DateReqs/' + ID,
+                                 {'scheduleDate': '2026-12-06T08:00:00+08:00'}, instance_id=ID))
+    assert result['submission_state'] == 'acknowledged' and result['field_checks'] == {'ScheduleDate': True}
+    write.assert_awaited_once()
+
+
 def test_identity_catalog_projects_server_rows_and_blocks_sensitive_fields(monkeypatch):
     row = {'Name': 'Operator', 'InstanceID': ID, 'Password': 'not-for-display'}
     read = AsyncMock(side_effect=[json.dumps({'value': [row]}), json.dumps(row)])

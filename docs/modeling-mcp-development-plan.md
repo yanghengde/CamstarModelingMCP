@@ -21,7 +21,7 @@
 | 阶段 | 已接入的范围 |
 |---|---|
 | 1 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists`。支持读取基本及变体明细，按固定版本校验作业指导与任务清单的引用。`update_spec` 支持绑定作业指导，`update_mfgorder` 支持绑定工单生产前和生产后作业指导。 |
-| 2 | `Setups`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs`。日期、周期和吞吐保养清单支持展开及增量提交。`SetupAccesses` 支持创建未绑定定义和维护描述与备注。 |
+| 2 | `Setups`、`SetupAccesses`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs` 独立维护。保养要求支持检查表和通知对象增量、字段校验、关联解析与回读。 |
 | 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies`。支持展开组成员、载具状态原因和工装计划明细，组成员及状态原因可增量提交。 |
 | 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。支持展开并回读发运目的地组成员及标签字段。 |
 | 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses` 共用独立目录维护和升版入口。已接入明细增量、引用校验和实例回读。生产过程仍受现场查询错误及原生维护权限限制。 |
@@ -60,3 +60,17 @@
 每类对象都通过 `get_catalog_contract` 查现场路径与写入契约，用 `list_catalog_items`、`get_catalog_item` 和 `count_catalog_items` 读取。使用 `create_catalog_item`、`update_catalog_item`、`revise_catalog_item` 和 `delete_catalog_item` 维护。版本化关联可传固定版本或明确使用 `useROR=true`，工具会按相应语义查询引用。更新或升版后回读原实例或目标版本。确认回执与核对业务字段分别记录。
 
 当前账号能查询排程路线、ERP 路线与工序清单，三者均未返回可见实例。生产过程列表和计数返回 2424886，MES 对 `ProductionProcessBase.Name` 拒绝查询。按 ID 的原生维护读取另返回 13369354。没有找到可用的同实体读取路由，名称查重失败时不会继续提交创建或升版。写入尚未在现场 MES 验收。
+
+### 设备保养与换型配置
+
+| 目录实体 | 配置范围 |
+|---|---|
+| `Setups` | 标准换型时间、人工工时、资源组和文档集。 |
+| `SetupAccesses`、`MaintenanceClasses`、`MaintenanceReasons` | 各自独立的命名定义，可创建、查询、修改和删除。换型访问定义可按名称通过现有产品类型或产线维护入口关联。 |
+| `DateReqs` | 维护原因、计划时间、提醒期与容差期。计划时间使用带时区的 ISO 8601 日期时间。 |
+| `RecurringDateReqs` | 周期模式、频率、起止日期和时区。更新一个端点时，用现有值检查日期顺序。 |
+| `ThruputReqs` | 主次吞吐数量与单位、预警数量及容差数量。单位按原生 UOM 目录解析。 |
+
+用 `get_catalog_contract` 查现场字段，通过现有目录工具创建、查询、更新或删除。`Setups` 和三类保养要求支持 `revise_catalog_item`。日期、周期与吞吐要求可通过 `checklist-Expanded` 增删改检查表，并可维护到期、预警与逾期通知对象。资源 BOM、采集定义、维护原因、员工组和通知引用均按对应目录解析。检查表完工人、完工时间和完工备注由设备保养完工事务记录。
+
+当前账号已读到换型定义、维护原因及日期保养实例，并回读了日期保养检查表及通知集合。其余类型本次只读探测无可见样本。设备激活、实际换型、提醒触发和保养完成仍须用设备事务取证，本轮没有提交现场写入。
