@@ -176,10 +176,13 @@ def test_detail_selection_for_all_stages(monkeypatch, entity, collection):
 
 
 def test_delta_update_reads_back_expanded_collection(monkeypatch):
-    fields = {'customerContacts-Expanded': [{'listItemAction': 1}]}
+    fields = {'customerContacts-Expanded': [{'listItemAction': 'add', 'value': {'name': 'Contact'}}]}
     operation = {'requestBody': {'content': {'application/json': {'schema': {
         'type': 'object', 'properties': {'customerContacts-Expanded': {
-            'type': 'array', 'items': {'type': 'object', 'properties': {'listItemAction': {'type': 'integer'}}},
+            'type': 'array', 'items': {'type': 'object', 'properties': {
+                'listItemAction': {'type': 'string'},
+                'value': {'type': 'object', 'properties': {'name': {'type': 'string'}}},
+            }},
         }},
     }}}}}
     monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/Customers/{key}', operation, {})))
@@ -193,6 +196,64 @@ def test_delta_update_reads_back_expanded_collection(monkeypatch):
     result = run(catalog.update_catalog_item('Customers', ID, 'Sample', fields))
     assert submit.await_args.kwargs['body'] == fields
     assert result['readback_details_complete'] and result['readback']['CustomerContacts'] == []
+
+
+def test_sales_order_resolves_product_unit_and_container_identity(monkeypatch):
+    product_id = '00000000000000a1'
+    container_id = '00000000000000a2'
+    resolve = AsyncMock(side_effect=[{'Name': 'P', 'InstanceID': product_id, 'Revision': 'A'},
+                                     {'Name': 'EA', 'InstanceID': ID}])
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    status = AsyncMock(return_value=({}, container_id))
+    monkeypatch.setattr(catalog, 'container_state', status)
+    fields = {'product': {'name': 'P', 'revision': 'A'}, 'uom': {'name': 'EA'}, 'qty': 5,
+              'containers-Expanded': [{'listItemAction': 'add', 'value': {'name': 'Box'}}]}
+    asyncio.run(catalog._check_catalog_references('SalesOrders', fields))
+    assert [call.args[0] for call in resolve.await_args_list] == ['Products', 'UOMs']
+    assert fields['product']['instanceId'] == product_id
+    assert fields['containers-Expanded'][0]['value'] == {'name': 'Box', 'instanceId': container_id}
+    status.assert_awaited_once_with('Box', None)
+
+
+def test_shipment_location_resolves_within_factory_and_checks_parent(monkeypatch):
+    factory = {'InstanceID': ID, 'Name': 'North Plant'}
+    location_id = '00000000000000f1'
+    resolve = AsyncMock(return_value=factory)
+    monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    get = AsyncMock(return_value={**factory, 'Locations': [{'Name': 'Bay 2', 'InstanceID': location_id}]})
+    monkeypatch.setattr(process_context.ReadContext, 'get', get)
+    ctx = process_context.ReadContext()
+    assert asyncio.run(catalog._resolve_shipment_location(ctx, {'name': 'Bay 2'}, {'instanceId': ID})) == {
+        'name': 'Bay 2', 'instanceId': location_id, 'parent': {'instanceId': ID},
+    }
+    get.assert_awaited_once_with('Factories', ID, {'$expand': 'Locations'})
+    with pytest.raises(ValueError, match='父工厂'):
+        asyncio.run(catalog._resolve_shipment_location(
+            ctx, {'name': 'Bay 2', 'parent': {'instanceId': '00000000000000f2'}}, {'instanceId': ID},
+        ))
+
+
+def test_customer_primary_contact_can_be_transferred_in_one_update(monkeypatch):
+    target = {'InstanceID': ID, 'Name': 'Customer'}
+    original = {**target, 'CustomerContacts': [{'Name': 'Old', 'PrimaryContact': True}]}
+    monkeypatch.setattr(catalog, '_expand_catalog_details', AsyncMock(return_value=original))
+    add = {'listItemAction': 'add', 'value': {'name': 'New', 'primaryContact': True}}
+    ctx = process_context.ReadContext()
+    with pytest.raises(ValueError, match='已有主要联系人'):
+        asyncio.run(catalog._check_customer_primary_contact(ctx, target, [add]))
+    asyncio.run(catalog._check_customer_primary_contact(ctx, target, [
+        {'listItemAction': 'change', 'key': {'name': 'Old'}, 'value': {'primaryContact': False}}, add,
+    ]))
+
+
+def test_file_print_queue_requires_output_path_and_valid_encoding():
+    with pytest.raises(ValueError, match='文件输出路径'):
+        asyncio.run(catalog._check_catalog_references('PrintQueues', {'outputToFile': True}))
+    asyncio.run(catalog._check_catalog_references(
+        'PrintQueues', {'outputToFile': True}, {'PrintFile': r'C:\\Labels\\order.txt'},
+    ))
+    with pytest.raises(ValueError, match='encodingType'):
+        catalog._validate_order_shipping_fields('PrintQueues', {'encodingType': 9})
 
 
 def test_spec_and_order_bind_their_own_procedure_catalog(monkeypatch):

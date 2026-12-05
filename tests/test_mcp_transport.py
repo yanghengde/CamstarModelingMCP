@@ -2,7 +2,7 @@
 
 from fastapi.testclient import TestClient
 from mcp.types import LATEST_PROTOCOL_VERSION
-from tools.catalog_modeling import EQUIPMENT_ENTITIES, PERSONNEL_ENTITIES, QUALITY_TEMPLATES
+from tools.catalog_modeling import EQUIPMENT_ENTITIES, ORDER_SHIPPING_ENTITIES, PERSONNEL_ENTITIES, QUALITY_TEMPLATES
 
 import web.app as app_module
 
@@ -87,13 +87,13 @@ def test_streamable_http_auth_initialize_list_and_call(monkeypatch):
         entities = {"ElectronicProcedures", "TaskLists", "MfgOrderProcedures", "MfgOrderTaskLists",
                     "SchedulingRoutes", "ERPRoutes", "BillOfProcesses", "ProductionProcesses",
                     "Setups", "DateReqs", "RecurringDateReqs", "ThruputReqs",
-                    "ChecklistTemplates", "ProcessModelTemplates"}
+                    "ChecklistTemplates", "ProcessModelTemplates", "PrinterLabelDefinitions"}
         for name in ("list_catalog_items", "get_catalog_item", "create_catalog_item", "update_catalog_item",
                      "revise_catalog_item", "delete_catalog_item"):
             entity_schema = str(listed_tools[name]["properties"]["entity"])
             supported = entities
             if name != "revise_catalog_item":
-                supported = entities | EQUIPMENT_ENTITIES | QUALITY_TEMPLATES | PERSONNEL_ENTITIES | {
+                supported = entities | EQUIPMENT_ENTITIES | QUALITY_TEMPLATES | PERSONNEL_ENTITIES | ORDER_SHIPPING_ENTITIES | {
                     "SetupAccesses", "MaintenanceClasses", "MaintenanceReasons",
                 }
             assert all(f"'{entity}'" in entity_schema for entity in supported)

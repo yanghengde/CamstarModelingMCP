@@ -8,7 +8,7 @@ from core.modeling_payload import normalize_modeling_payload
 from tools import mcp, modeling_maintenance as native
 from tools.modeling_details import _has_next_link, raw_json
 from tools.process_context import ReadContext
-from tools.production_reporting import identifier
+from tools.production_reporting import container_state, identifier
 from tools.resources import _list_configuration, reference
 
 
@@ -113,6 +113,22 @@ INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderPro
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
 WORK_INSTRUCTION_ENTITIES = frozenset(get_args(WorkInstructionEntity))
 ROUTING_ENTITIES = frozenset(get_args(RoutingCatalog))
+ORDER_SHIPPING_ENTITIES = frozenset((*get_args(OrderCatalog), *get_args(ShippingCatalog)))
+ORDER_SHIPPING_STRUCTURAL_DETAILS = {
+    'SalesOrders': ('Containers',), 'OrderTypes': ('IssueConditions',),
+    'ShipmentDestinationGrps': ('Entries', 'Groups', 'DefaultForObjectTypes'),
+}
+ORDER_SHIPPING_READBACK_FIELDS = {
+    'description': 'Description', 'notes': 'Notes', 'product': 'Product', 'qty': 'Qty', 'qty2': 'Qty2',
+    'uom': 'UOM', 'uoM2': 'UOM2', 'requireIssueCondition': 'RequireIssueCondition',
+    'company': 'Company', 'country': 'Country', 'city': 'City', 'state': 'State', 'zipCode': 'ZipCode',
+    'addressLine1': 'AddressLine1', 'addressLine2': 'AddressLine2', 'phoneNumber': 'PhoneNumber',
+    'faxNumber': 'FaxNumber', 'webSite': 'WebSite', 'customer': 'Customer', 'factory': 'Factory',
+    'location': 'Location', 'remoteSite': 'RemoteSite', 'localContainerStatus': 'LocalContainerStatus',
+    'remoteContainerStatus': 'RemoteContainerStatus', 'labelTemplate': 'LabelTemplate',
+    'beginDelimiter': 'BeginDelimiter', 'endDelimiter': 'EndDelimiter', 'printQueue': 'PrintQueue',
+    'outputToFile': 'OutputToFile', 'printFile': 'PrintFile', 'encodingType': 'EncodingType',
+}
 QUALITY_TEMPLATES = frozenset({'ChecklistTemplates', 'ResponseSets', 'ProcessModelTemplates', 'ActivityTemplates',
                                'TriageSpecs'})
 QUALITY_RULE_FIELDS = ('onStartRules', 'onCompleteRules', 'onExecuteRules')
@@ -215,7 +231,8 @@ DELTA_COLLECTIONS = {
     **{entity: ('childResources',) for entity in EQUIPMENT_FAMILIES},
     **{entity: ('entries', 'groups', 'defaultForObjectTypes') for entity in EQUIPMENT_GROUPS},
     'ToolPlans': ('details',), 'CarrierStatusCodes': ('statusReasons',),
-    'ShipmentDestinationGrps': ('entries', 'groups'), 'PrinterLabelDefinitions': ('labelTags',),
+    'ShipmentDestinationGrps': ('entries', 'groups', 'defaultForObjectTypes'),
+    'PrinterLabelDefinitions': ('labelTags',), 'SalesOrders': ('containers',),
     'SchedulingRoutes': ('routeSteps',), 'ERPRoutes': ('routeSteps',),
     'ProcessModelTemplates': ('details', 'organizations', 'onCompleteRules', 'onStartRules'),
     'ActivityTemplates': ('details', 'organizations', 'onExecuteRules'),
@@ -228,7 +245,6 @@ DETAIL_COLLECTIONS = {
     for entity, fields in DELTA_COLLECTIONS.items() if entity not in IDENTITY_ENTITIES
 }
 DETAIL_COLLECTIONS['ProductionProcesses'].pop('eProcedureVariantDetails')
-DETAIL_COLLECTIONS['SalesOrders'] = {'containers': 'Containers'}
 for entity in ('ProcessModelTemplates', 'ActivityTemplates'):
     for rule in QUALITY_RULE_FIELDS:
         if rule in DETAIL_COLLECTIONS[entity]:
@@ -399,19 +415,19 @@ def _catalog_value_matches(actual, requested):
     return actual == requested
 
 
-def _personnel_value_matches(actual, requested):
+def _catalog_detail_matches(actual, requested):
     if isinstance(requested, dict):
         if not isinstance(actual, dict):
             return False
         fields = {key.casefold(): value for key, value in actual.items()}
-        return all(key.casefold() in fields and _personnel_value_matches(fields[key.casefold()], value)
+        return all(key.casefold() in fields and _catalog_detail_matches(fields[key.casefold()], value)
                    for key, value in requested.items() if key != 'cdoTypeName')
     if isinstance(requested, list):
         if not isinstance(actual, list) or len(actual) != len(requested):
             return False
         remaining = list(actual)
         for expected in requested:
-            matches = [index for index, item in enumerate(remaining) if _personnel_value_matches(item, expected)]
+            matches = [index for index, item in enumerate(remaining) if _catalog_detail_matches(item, expected)]
             if not matches:
                 return False
             remaining.pop(matches[0])
@@ -425,43 +441,48 @@ def _managed_delta_targets(entity, body, before):
     targets = {}
     for key, field in IDENTITY_COLLECTIONS.get(entity, {}).items():
         deltas = body.get(key + '-Expanded') or ()
-        original = before.get(field)
-        selected = {}
-        removed = []
-        indexed_insert = False
-        for position, delta in enumerate(deltas):
-            action = delta.get('listItemAction') or 'change'
-            if action == 'add':
-                indexed_insert |= delta.get('index') is not None
-                continue
-            if not isinstance(original, list) or _has_next_link(before):
-                raise ValueError(f'{field} 的原始集合未完整读取。')
-            selector = delta.get('key')
-            index = delta.get('index')
-            if selector and not (selector.get('name') or selector.get('instanceId')):
-                raise ValueError(f'{field} 的行键须提供名称或实例 ID。')
-            matches = [i for i, row in enumerate(original) if _personnel_value_matches(row, selector)] if selector else []
-            if selector:
-                if len(matches) != 1 or index is not None and index != matches[0]:
-                    raise ValueError(f'{field} 的行键或索引未匹配到同一条原始记录。')
-                index = matches[0]
-            if type(index) is not int or not 0 <= index < len(original) or index in selected.values():
-                raise ValueError(f'{field} 的变更索引无效或指向重复记录。')
-            if delta.get('index') is not None and (indexed_insert or any(old < index for old in removed)):
-                raise ValueError(f'{field} 的索引会随前序增删变化，请使用行键或按降序删除。')
-            selected[position] = index
-            if action == 'delete':
-                removed.append(index)
+        selected = _catalog_delta_indexes(field, deltas, before)
         if selected:
-            targets[field] = {position: original[index] for position, index in selected.items()}
+            targets[field] = {position: before[field][index] for position, index in selected.items()}
     return targets
+
+
+def _catalog_delta_indexes(field, deltas, before):
+    original = before.get(field)
+    selected = {}
+    removed = []
+    indexed_insert = False
+    for position, delta in enumerate(deltas):
+        action = delta.get('listItemAction') or 'change'
+        if action == 'add':
+            indexed_insert = indexed_insert or delta.get('index') is not None
+            continue
+        if not isinstance(original, list) or _has_next_link(before):
+            raise ValueError(f'{field} 的原始集合未完整读取。')
+        selector = delta.get('key')
+        index = delta.get('index')
+        if selector:
+            if not (selector.get('name') or selector.get('instanceId')):
+                raise ValueError(f'{field} 的行键须提供名称或实例 ID。')
+            matches = [i for i, row in enumerate(original) if _catalog_value_matches(row, selector)]
+            if len(matches) != 1 or index is not None and index != matches[0]:
+                raise ValueError(f'{field} 的行键或索引未匹配到同一条原始记录。')
+            index = matches[0]
+        if type(index) is not int or not 0 <= index < len(original) or index in selected.values():
+            raise ValueError(f'{field} 的变更索引无效或指向重复记录。')
+        if delta.get('index') is not None and (indexed_insert or any(old < index for old in removed)):
+            raise ValueError(f'{field} 的索引会随前序增删变化，请使用行键或按降序删除。')
+        selected[position] = index
+        if action == 'delete':
+            removed.append(index)
+    return selected
 
 
 def _managed_collection_checks(entity, body, after, targets):
     checks = {}
     for key, field in IDENTITY_COLLECTIONS.get(entity, {}).items():
         if key in body:
-            checks[field] = isinstance(body[key], list) and _personnel_value_matches(after[field], body[key])
+            checks[field] = isinstance(body[key], list) and _catalog_detail_matches(after[field], body[key])
         elif key + '-Expanded' in body:
             deltas = body[key + '-Expanded']
             if not isinstance(deltas, list):
@@ -477,7 +498,7 @@ def _managed_collection_checks(entity, body, after, targets):
 def _managed_delta_verified(rows, delta, original):
     action = delta.get('listItemAction') or 'change'
     if action == 'add':
-        return sum(_personnel_value_matches(row, delta.get('value')) for row in rows) == 1
+        return sum(_catalog_detail_matches(row, delta.get('value')) for row in rows) == 1
     if original is None:
         return False
     identity = original
@@ -492,10 +513,10 @@ def _managed_delta_verified(rows, delta, original):
             identity = delta['key']
         else:
             return False
-    matches = [row for row in rows if _personnel_value_matches(row, identity)]
+    matches = [row for row in rows if _catalog_detail_matches(row, identity)]
     if action == 'delete':
         return not matches
-    return len(matches) == 1 and _personnel_value_matches(matches[0], delta.get('value'))
+    return len(matches) == 1 and _catalog_detail_matches(matches[0], delta.get('value'))
 
 
 def _route(entity, operation):
@@ -553,6 +574,10 @@ def _body(entity, fields, contract, *, require_fields=False):
         _validate_quality_definition(payload, method, schemas)
     elif entity in PERSONNEL_ENTITIES and not path.endswith('/RequestSelectionValues'):
         _validate_personnel_definition(entity, payload, method, schemas)
+    elif entity in ORDER_SHIPPING_ENTITIES and not path.endswith('/RequestSelectionValues'):
+        for collection in DELTA_COLLECTIONS.get(entity, ()):
+            _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
+        _validate_order_shipping_fields(entity, payload)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         for collection in collections:
@@ -600,6 +625,41 @@ def _validate_maintenance_fields(entity, payload):
                   'qty', 'qty2', 'warningQty', 'warningQty2', 'toleranceQty', 'toleranceQty2'):
         if payload.get(field) is not None and payload[field] < 0:
             raise ValueError(f'{field} 须为非负数。')
+
+
+def _validate_order_shipping_fields(entity, payload):
+    if entity == 'SalesOrders':
+        for field in ('qty', 'qty2'):
+            if payload.get(field) is not None and payload[field] < 0:
+                raise ValueError(f'{field} 须为非负数。')
+    elif entity == 'Customers':
+        if sum(row.get('primaryContact') is True for row in _catalog_detail_values(payload, 'customerContacts')) > 1:
+            raise ValueError('同一客户只能指定一个主要联系人。')
+    elif entity == 'Vendors':
+        rows = _catalog_detail_values(payload, 'vendorItems')
+        if payload.get('vendorItemItem') is not None:
+            rows.append(payload['vendorItemItem'])
+        for row in rows:
+            for field in ('leadTime', 'minOrderQty', 'minOrderQty2'):
+                if row.get(field) is not None and row[field] < 0:
+                    raise ValueError(f'{field} 须为非负数。')
+    elif entity == 'ShipmentDestinations':
+        for field in ('localContainerStatus', 'remoteContainerStatus'):
+            if payload.get(field) is not None and payload[field] not in range(5):
+                raise ValueError(f'{field} 须为现场定义的容器状态 0..4。')
+    elif entity == 'PrinterLabelDefinitions':
+        if 'labelTemplate' in payload:
+            _nonempty(payload['labelTemplate'], '标签模板路径')
+        for row in _catalog_detail_values(payload, 'labelTags'):
+            if 'expression' in row:
+                expression = row['expression']
+                if not isinstance(expression, str) or not expression.strip():
+                    raise ValueError('标签字段 expression 须为非空文本。')
+    elif entity == 'PrintQueues':
+        if 'printQueue' in payload:
+            _nonempty(payload['printQueue'], '打印队列地址')
+        if payload.get('encodingType') is not None and payload['encodingType'] not in (1, 2, 3, 4):
+            raise ValueError('encodingType 须为 1（UTF-16 LE）、2（UTF-16 BE）、3（UTF-8）或 4（ASCII）。')
 
 
 def _validate_equipment_fields(entity, payload):
@@ -809,6 +869,9 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in ORDER_SHIPPING_ENTITIES:
+        await _check_order_shipping_references(entity, payload, target)
+        return
     if entity in QUALITY_TEMPLATES:
         await _check_quality_references(payload)
         return
@@ -838,6 +901,125 @@ async def _check_catalog_references(entity, payload, target=None):
     ctx = ReadContext(2 * len(supplied))
     for row, field, catalog in supplied:
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+
+
+async def _check_order_shipping_references(entity, payload, target):
+    before = target or {}
+    fields = {}
+    member_references = []
+    groups = []
+    if entity == 'SalesOrders':
+        fields = {'product': 'Products', 'uom': 'UOMs', 'uoM2': 'UOMs'}
+    elif entity == 'OrderTypes':
+        member_references.extend((ref, 'IssueConditions') for ref in _catalog_detail_values(payload, 'issueConditions'))
+    elif entity == 'ShipmentDestinations':
+        fields = {'customer': 'Customers', 'factory': 'Factories', 'remoteSite': 'Sites'}
+    elif entity == 'ShipmentDestinationGrps':
+        fields = {'newEntry': 'ShipmentDestinations', 'newGroup': entity}
+        groups = _catalog_detail_values(payload, 'groups')
+        member_references.extend((ref, entity) for ref in groups)
+        member_references.extend((ref, 'ShipmentDestinations') for ref in _catalog_detail_values(payload, 'entries'))
+        if payload.get('newGroup'):
+            groups.append(payload['newGroup'])
+    elif entity == 'PrintQueues' and {'outputToFile', 'printFile'} & payload.keys():
+        if payload.get('outputToFile', before.get('OutputToFile')) is True:
+            _nonempty(payload.get('printFile', before.get('PrintFile')), '文件输出路径')
+
+    supplied = [(field, catalog) for field, catalog in fields.items() if payload.get(field) is not None]
+    containers = _catalog_detail_values(payload, 'containers') if entity == 'SalesOrders' else []
+    ctx = ReadContext(2 * (len(supplied) + len(member_references)) + 2 * len(containers) + 3
+                      + (160 if groups else 0))
+    if groups:
+        await _check_catalog_hierarchy(ctx, entity, 'Groups', groups, payload.get('name') or before.get('Name'),
+                                       before.get('InstanceID'))
+    for field, catalog in supplied:
+        payload[field] = await _resolve_catalog_reference(ctx, catalog, payload[field])
+    for ref, catalog in member_references:
+        ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
+    seen = set()
+    for container in containers:
+        await _resolve_sales_order_container(ctx, container)
+        if container['instanceId'] in seen:
+            raise ValueError('同一销售订单提交中的容器不能重复。')
+        seen.add(container['instanceId'])
+    if entity == 'ShipmentDestinations' and {'factory', 'location'} & payload.keys():
+        location = payload.get('location', before.get('Location'))
+        if location is not None:
+            verified = await _resolve_shipment_location(ctx, location, payload.get('factory', before.get('Factory')))
+            if 'location' in payload:
+                payload['location'] = verified
+    if entity == 'Customers' and target:
+        await _check_customer_primary_contact(ctx, target, payload.get('customerContacts-Expanded') or ())
+
+
+async def _check_customer_primary_contact(ctx, target, deltas):
+    if not any((delta.get('value') or {}).get('primaryContact') is True for delta in deltas):
+        return
+    original = await _expand_catalog_details(ctx, 'Customers', target, ('CustomerContacts',))
+    if _has_next_link(original):
+        raise ValueError('客户联系人原始集合未完整读取。')
+    indexes = _catalog_delta_indexes('CustomerContacts', deltas, original)
+    primary = {i for i, row in enumerate(original['CustomerContacts']) if row.get('PrimaryContact') is True}
+    added = 0
+    for position, delta in enumerate(deltas):
+        action = delta.get('listItemAction') or 'change'
+        primary_contact = (delta.get('value') or {}).get('primaryContact')
+        if action == 'add':
+            added += primary_contact is True
+        elif action == 'delete' or primary_contact is False:
+            primary.discard(indexes[position])
+        elif primary_contact is True:
+            primary.add(indexes[position])
+    if len(primary) + added > 1:
+        raise ValueError('客户已有主要联系人，请在同一次变更中取消原主要联系人。')
+
+
+async def _resolve_sales_order_container(ctx, ref):
+    name, instance_id = ref.get('name'), ref.get('instanceId')
+    if instance_id is not None:
+        identifier(instance_id)
+    if not name and instance_id:
+        from tools.container_lifecycle import persistent_state
+        name = (await persistent_state(instance_id)).get('ContainerName')
+    state, actual_id = await container_state(_nonempty(name, '容器名称'), instance_id)
+    if ref.get('level') is not None:
+        level = await _resolve_catalog_reference(ctx, 'ContainerLevels', ref['level'])
+        if not _catalog_value_matches(state.get('ContainerLevel'), level):
+            raise ValueError('销售订单容器引用的层级与容器当前层级不一致。')
+        ref['level'] = level
+    ref.update(name=name, instanceId=actual_id)
+
+
+async def _resolve_shipment_location(ctx, location, factory):
+    parent = _value(location, 'parent') or {}
+    factory_ref = factory or parent
+    name, instance_id = _value(factory_ref, 'name'), _value(factory_ref, 'instanceId')
+    if not (name or instance_id):
+        raise ValueError('发运位置须指定所属工厂。')
+    found = await ctx.resolve('Factories', reference(name or '', identifier(instance_id) if instance_id else None),
+                              revisioned=False)
+    if found.get('IsFrozen') is True:
+        raise ValueError('发运位置的所属工厂已冻结。')
+    parent_identity = {field: value for field in ('name', 'instanceId') if (value := _value(parent, field)) is not None}
+    if parent and (not parent_identity or not _catalog_value_matches(found, parent_identity)):
+        raise ValueError('发运位置的父工厂与发运目的地工厂不一致。')
+    locations = await _expand_catalog_details(ctx, 'Factories', found, ('Locations',))
+    if _has_next_link(locations):
+        raise ValueError('工厂位置清单未完整读取。')
+    loc_name, loc_id = _value(location, 'name'), _value(location, 'instanceId')
+    if not (loc_name or loc_id):
+        raise ValueError('发运位置须明确提供名称或实例 ID。')
+    matches = [row for row in locations['Locations']
+               if isinstance(row, dict) and (not loc_name or row.get('Name') == loc_name)
+               and (not loc_id or identifier(loc_id) == row.get('InstanceID'))]
+    if len(matches) != 1 or matches[0].get('IsFrozen') is True:
+        raise ValueError('发运位置未在指定工厂内唯一匹配，或位置已冻结。')
+    result = {'name': _nonempty(matches[0].get('Name'), '发运位置名称'),
+              'instanceId': identifier(matches[0].get('InstanceID')),
+              'parent': {'instanceId': identifier(found['InstanceID'])}}
+    if cdo_type := _value(location, 'cdoTypeName'):
+        result['cdoTypeName'] = cdo_type
+    return result
 
 
 async def _check_personnel_references(entity, payload, target=None):
@@ -1105,7 +1287,8 @@ async def _target(entity, instance_id, name, revision):
 
 async def _expand_catalog_details(ctx, entity, base, fields):
     identity_fields = ('InstanceID', 'Name', 'Revision') if entity in REVISIONED else ('InstanceID', 'Name')
-    structural = {*EQUIPMENT_STRUCTURAL_DETAILS.get(entity, ()), *QUALITY_STRUCTURAL_DETAILS.get(entity, ())}
+    structural = {*EQUIPMENT_STRUCTURAL_DETAILS.get(entity, ()), *QUALITY_STRUCTURAL_DETAILS.get(entity, ()),
+                  *ORDER_SHIPPING_STRUCTURAL_DETAILS.get(entity, ())}
     singleton = {'Checklist'} if entity == 'ActivityTemplates' else set()
     params = {}
     nested = [f'{field}($expand=ChecklistEntries)' if field in singleton else field
@@ -1129,6 +1312,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
     verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or (
         entity in MAINTENANCE_ENTITIES or entity in EQUIPMENT_ENTITIES or entity in QUALITY_TEMPLATES
+        or entity in ORDER_SHIPPING_ENTITIES
     )
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
@@ -1177,6 +1361,8 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                     fields.update(EQUIPMENT_READBACK_FIELDS)
                 if entity in QUALITY_TEMPLATES:
                     fields.update(QUALITY_READBACK_FIELDS)
+                if entity in ORDER_SHIPPING_ENTITIES:
+                    fields.update(ORDER_SHIPPING_READBACK_FIELDS)
                 checks = {field: field in result['readback'] and _readback_matches(key, result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
                 if checks:
@@ -1207,6 +1393,8 @@ def _readback_matches(key, actual, requested):
             return _maintenance_datetime(actual, key) == _maintenance_datetime(requested, key)
         except ValueError:
             return False
+    if key == 'location':
+        return _catalog_detail_matches(actual, requested)
     return _catalog_value_matches(actual, requested)
 
 

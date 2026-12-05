@@ -83,6 +83,7 @@ ROUTING_SECTIONS = [
     (('material',), "载具、工装和称重设备主数据用目录工具。组成员按 CarrierGroups、ToolGroups 或 ScaleGroups 维护。载具状态码和原因用 CarrierStatusCodes、CarrierStatusReasons，工装计划用 ToolPlans，称重单位和工作范围用 Scales。实际载具流转和生产记录沿用现场事务工具。"),
     (('material',), "检查表模板、响应集、流程模型模板、活动模板和分流配置，使用目录工具的 ChecklistTemplates、ResponseSets、ProcessModelTemplates、ActivityTemplates 和 TriageSpecs。模板定义先用 get_catalog_contract 核对字段。实际事件分流、执行活动及审批继续由各质量事务处理。"),
     (('material',), "员工、员工组、角色、角色权限和电子签名定义，使用目录工具的 Employees、EmployeeGroups、Roles、RolePermissionses、ESigRequirements、ESigRoleGroups 和 ESigMeanings。修改成员和签名明细先核对原 ID、原配置及引用。MES 权限错误如实返回。实际审批和电子签名使用原业务事务。"),
+    (('material',), "销售订单、客户、供应商、订单类型、所有者、发运目的地与组和打印配置使用现有目录工具。标签定义可用 revise_catalog_item 升版；维护模板路径或打印队列配置不调用现场发运、打印或补打事务。"),
     (('spec',), "Spec 使用反查用 get_spec_usage，区分固定版本与跟随 ROR。指定事务的静态配置用 get_spec_transaction_requirements，未知事务编号或动态要求保持未知。版本比较用 compare_modeling_versions(kind=Specs)。升版或切换 ROR 先 prepare_spec_revision，看到使用范围和精确请求后确认 execute_spec_revision，再 reconcile_spec_revision。创建新版本与切换 ROR 是独立计划；结果未知只核实，不重放，人工结案须有最终 MES 审计证据。"),
     ((), "用户询问能力、支持的功能或工具参数时，先调用 get_capabilities，据实际目录回答；按 group 查询领域，按 tool_name 查询参数。不得把 registered 说成现场已验收，不得推荐 disabled 工具。"),
     (('workflow', 'product', 'spec', 'operation'), "建模完整性检查用 check_modeling_integrity，版本比较用 compare_modeling_versions，线性路线模板复制先 preview_workflow_copy，再确认同一计划执行；不支持的复杂配置不能降级丢弃。"),

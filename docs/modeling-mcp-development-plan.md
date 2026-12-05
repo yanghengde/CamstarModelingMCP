@@ -23,10 +23,10 @@
 | 1 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists`。支持读取基本及变体明细，按固定版本校验作业指导与任务清单的引用。`update_spec` 支持绑定作业指导，`update_mfgorder` 支持绑定工单生产前和生产后作业指导。 |
 | 2 | `Setups`、`SetupAccesses`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs` 独立维护。保养要求支持检查表和通知对象增量、字段校验、关联解析与回读。 |
 | 3 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies` 独立维护，支持组成员、层级、载具状态原因、工装计划及称重范围的核对与回读。 |
-| 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues`。支持展开并回读发运目的地组成员及标签字段。 |
+| 4 | `ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues` 独立维护，支持工厂位置校验、组成员和标签字段增量，以及打印输出配置。 |
 | 5 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses` 共用独立目录维护和升版入口。已接入明细增量、引用校验和实例回读。生产过程仍受现场查询错误及原生维护权限限制。 |
 | 6 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs`、`TrainingReqGroups`、`StartReasons`、`ReleaseReasons` 的目录维护。质量模板支持检查表、响应、流程规则与分流明细的引用校验、增量提交和回读。`Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` 和 `ShopFloorSettingses` 可独立建档、查询、修改和删除。 |
-| 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`。客户联系人、供应商物料和订单类型发料条件支持明细展开和增量提交。 |
+| 7 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners` 独立维护。支持销售订单容器关联、客户联系人、供应商物料和发料条件的明细读取与增量提交。 |
 
 现场 52 份契约已核对。各阶段复用现有目录工具。提交已开放的集合变更后，工具尝试展开实际实例上的对应集合，并标明分页是否完整。现场接口返回空列表的对象仍需非空样本验证，真实 MES 写入、复杂引用和事务联动均需现场验收。
 
@@ -118,3 +118,18 @@
 继续使用现有目录的创建、读取、修改和删除工具。已有行增量可使用行键或索引，工具先读取完整的原集合并核对目标，再提交一次。响应中的 `field_checks` 和 `collection_checks` 分别记录字段和集合最终状态。权限明细内嵌模式增量可提交，但读回验证依赖现场返回的结构。口令和令牌不通过目录表单传输。
 
 当前账号可以读取员工角色、角色成员、角色权限和员工组成员。`RolePermissionses` 的按 ID 读取返回 MES 权限错误 13369354，修改和删除仍待有权限的账号验证。三类电子签名定义当前未查到可见样本。本轮只做契约和只读验收，未提交真实权限变更或签名事务。
+
+### 订单、发运与标签主数据
+
+| 目录实体 | 独立维护范围 |
+|---|---|
+| `SalesOrders` | 产品版本、主次数量及单位、容器引用。容器使用持久实例 ID 核对，关联明细使用 `containers-Expanded`。 |
+| `Customers` | 客户资料与联系人。新增或切换主要联系人时核对原集合。 |
+| `Vendors` | 供应商物料、采购提前期、最低采购量及成本。 |
+| `OrderTypes`、`Owners` | 订单类型、发料条件及所有者定义。 |
+| `ShipmentDestinations`、`ShipmentDestinationGrps` | 客户、工厂位置、远程站点、发运状态配置与目的地组成员。位置从指定工厂的 `Locations` 匹配，子组变更检查循环。 |
+| `PrinterLabelDefinitions`、`PrintQueues` | 标签模板路径、分隔符、标签表达式、打印队列编码和文件输出设置。 |
+
+九类对象通过现有目录工具查询、新建、更新、删除。标签定义另通过 `revise_catalog_item` 升版或切换当前版本。实际发运、打印与补打沿用既有事务。
+
+现场目录查询可读取订单类型及所有者实例，另外七类本次未查到可见样本。请求体按现场 Swagger 校验，真实配置写入、发运和打印效果仍待现场验收。
