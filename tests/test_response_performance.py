@@ -25,6 +25,10 @@ def test_welcome_capabilities_button_uses_current_gap_overview():
     reply = capabilities.render_capability_overview(question, raw)
     assert reply and '| 优先级 | 核心能力 | 当前状态 | 尚缺范围 |' in reply
     assert f"当前进程注册了 {json.loads(raw)['registered_tool_count']} 个 MCP 工具。" in reply
+    assert reply.index('## 已接入的 Modeling 建模能力') < reply.index('## 尚不支持')
+    assert '9 个业务领域、58 类已接入的建模对象' in reply
+    assert '| 维修工单建模 |' in reply and '查看建模对象和现场限制' in reply
+    assert '`JobControls`' in reply and '2424886' in reply and '13369354' in reply
     recent = reply.split('## 最近复核', 1)[1].split('## 尚不支持', 1)[0]
     assert '模式1支持首次完整单件序列投料' in recent and 'StopTimer' in recent
     assert '| P2 | 标签打印与补打 | 受限封装，现场写入待验收 |' in reply

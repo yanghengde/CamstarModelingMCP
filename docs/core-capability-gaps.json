@@ -3,6 +3,67 @@
   "implementation_reviewed_on": "2026-12-05",
   "reviewed_registry_tool_count": 388,
   "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G16", "G18", "G20"],
+  "modeling_overview": [
+    {
+      "title": "工艺与作业指导",
+      "groups": ["material", "spec", "mfgorder"],
+      "entities": ["ElectronicProcedures", "TaskLists", "MfgOrderProcedures", "MfgOrderTaskLists"],
+      "summary": "维护作业指导、任务清单、前置任务和固定版本引用，支持明细增量及升版。"
+    },
+    {
+      "title": "排程路线与工序配置",
+      "groups": ["material", "workflow"],
+      "entities": ["SchedulingRoutes", "ERPRoutes", "BillOfProcesses", "ProductionProcesses"],
+      "summary": "维护排程和 ERP 路线、路线步骤、工序覆盖项及生产过程定义。",
+      "limitation": "ProductionProcesses 列表和计数受 MES 错误 2424886 阻塞，按 ID 读取也受权限限制。"
+    },
+    {
+      "title": "换型与设备保养",
+      "groups": ["material", "resource"],
+      "entities": ["Setups", "SetupAccesses", "MaintenanceClasses", "MaintenanceReasons", "DateReqs", "RecurringDateReqs", "ThruputReqs"],
+      "summary": "维护换型、保养类别与原因、日期／周期／吞吐保养要求及检查表。"
+    },
+    {
+      "title": "载具、工装与称重",
+      "groups": ["material", "resource"],
+      "entities": ["Carriers", "CarrierFamilies", "CarrierGroups", "CarrierStatusCodes", "CarrierStatusReasons", "Tools", "ToolPlans", "ToolGroups", "ToolFamilies", "Scales", "ScaleGroups", "ScaleFamilies"],
+      "summary": "维护资源族、组成员、载具状态原因、工装计划及称重单位与范围。"
+    },
+    {
+      "title": "质量模板",
+      "groups": ["material", "quality"],
+      "entities": ["ChecklistTemplates", "ResponseSets", "ProcessModelTemplates", "ActivityTemplates", "TriageSpecs"],
+      "summary": "维护检查表、响应选项、流程和活动规则，以及分流配置。",
+      "limitation": "分流自动路由、CAR 要求、流程指派和嵌套审批表写入尚未接入。"
+    },
+    {
+      "title": "人员、权限与电子签名",
+      "groups": ["material", "quality"],
+      "entities": ["Employees", "EmployeeGroups", "Roles", "RolePermissionses", "ESigRequirements", "ESigRoleGroups", "ESigMeanings"],
+      "summary": "维护员工角色、组成员、权限、签名要求、协签角色及签名含义。",
+      "limitation": "RolePermissionses 按 ID 读取受 MES 权限错误 13369354 阻塞，更新和删除待有权限的账号验收。"
+    },
+    {
+      "title": "订单、发运与标签",
+      "groups": ["material", "mfgorder", "container"],
+      "entities": ["SalesOrders", "Customers", "Vendors", "OrderTypes", "Owners", "ShipmentDestinations", "ShipmentDestinationGrps", "PrinterLabelDefinitions", "PrintQueues"],
+      "summary": "维护销售订单、客户联系人、供应商物料、发运目的地及标签与打印队列配置。"
+    },
+    {
+      "title": "培训与现场基础配置",
+      "groups": ["material", "resource", "reference"],
+      "entities": ["TrainingReqGroups", "ShopFloorSettingses", "StartReasons", "ReleaseReasons"],
+      "summary": "维护培训要求组与继承成员、现场默认路线与层级、开工及释放原因。",
+      "limitation": "员工培训记录可查询，写入尚未接入。"
+    },
+    {
+      "title": "维修工单建模",
+      "groups": ["material", "resource"],
+      "entities": ["JobOrders", "JobModels", "JobStages", "JobControls", "JobCauseCodes", "JobSymptomCodes"],
+      "summary": "维护维修工单、模型阶段与转换、设备和技术员清单、原因码及现象码。",
+      "limitation": "JobControls 列表和计数返回 2424886，按 ID 读取返回 13369354。现场开单、派工、计时和完工事务尚未接入。"
+    }
+  ],
   "gaps": [
     {
       "id": "G01",
@@ -186,8 +247,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "设备维护状态可读。已实现已激活且无检查表、采集、签名或文档要求的保养完成计划。",
-      "missing": "保养请求及维修开单和派工契约待核实，保养完成待现场写入验收。",
+      "current": "设备维护状态可读。支持已激活且无检查表、采集、签名或文档要求的保养完成计划。维修工单资料、模型、阶段及原因码已接入 Modeling 目录维护。",
+      "missing": "保养请求和现场维修开单、派工、计时、完工尚未接入。保养完成计划待现场写入验收，JobControls 受 MES 查询与权限错误阻塞。",
       "contracts": [
         "Modeling/MaintenanceReqs",
         "Shopfloor/CompleteMaintenance",
@@ -195,6 +256,7 @@
       ],
       "code": [
         "tools/resources.py",
+        "tools/catalog_modeling.py",
         "core/tool_catalog.py"
       ],
       "next_step": "核实保养要求、状态与完成后历史。"

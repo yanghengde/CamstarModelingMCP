@@ -85,6 +85,22 @@ def render_capability_overview(message, raw):
             lines[-1] += f' 当前进程注册了 {count} 个 MCP 工具。'
         if data.get('freshness', {}).get('reload_required'):
             lines += ['', '**相关代码有变更尚未加载，当前可用范围以运行中的工具目录为准。**']
+        modeling = gaps.get('modeling_overview', [])
+        if modeling:
+            entity_count = len({entity for item in modeling for entity in item['entities']})
+            lines += ['', '## 已接入的 Modeling 建模能力', '',
+                      f'本清单覆盖 {len(modeling)} 个业务领域、{entity_count} 类已接入的建模对象。'
+                      '配置写入及现场生效仍以实际验收为准。', '',
+                      '| 业务领域 | 支持的配置维护 |', '|---|---|']
+            for item in modeling:
+                lines.append('| ' + cell(item['title']) + ' | ' + cell(item['summary']) + ' |')
+            lines += ['', '<details><summary>查看建模对象和现场限制</summary>', '']
+            for item in modeling:
+                entities = '、'.join('`' + cell(entity) + '`' for entity in item['entities'])
+                lines.append('- **' + cell(item['title']) + '**。' + entities)
+                if item.get('limitation'):
+                    lines.append('  - ' + cell(item['limitation']))
+            lines += ['', '</details>']
         recent_ids = set(gaps.get('recently_reviewed_gap_ids', []))
         recent = [item for item in items if item['id'] in recent_ids]
         if recent:

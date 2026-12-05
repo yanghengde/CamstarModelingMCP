@@ -51,6 +51,25 @@ def test_scrap_preflight_is_not_misreported_as_an_unimplemented_feature():
     assert '正负现场验收' in scrap['limitations'] and 'resolve_history' in scrap['limitations']
 
 
+def test_modeling_overview_uses_registered_entity_choices(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    data = json.loads(asyncio.run(get_capabilities(group='resource')))
+    modeling = data['capability_gaps']['modeling_overview']
+    assert any('JobOrders' in row['entities'] for row in modeling)
+    assert all('SalesOrders' not in row['entities'] for row in modeling)
+
+    tools = asyncio.run(mcp.list_tools())
+    prior_registry = [
+        SimpleNamespace(name=tool.name, parameters={'properties': {'entity': {'enum': ['StartReasons']}}})
+        if tool.name == 'update_catalog_item' else tool for tool in tools
+    ]
+    monkeypatch.setattr(mcp, 'list_tools', AsyncMock(return_value=prior_registry))
+    overview = json.loads(asyncio.run(get_capabilities()))['capability_gaps']['modeling_overview']
+    assert overview == []
+
+
 def test_gap_evidence_and_source_references_are_complete():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]

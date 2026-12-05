@@ -10,7 +10,7 @@ from core.capability_freshness import catalog_freshness
 CAPABILITY_GAP_FILE = Path(__file__).resolve().parents[1] / 'docs/core-capability-gaps.json'
 
 
-def capability_gap_summary(group=None, freshness=None):
+def capability_gap_summary(group=None, freshness=None, registered=None):
     """Read the reviewed snapshot, never infer support from a Swagger name."""
     try:
         data = json.loads(CAPABILITY_GAP_FILE.read_text(encoding='utf-8'))
@@ -30,9 +30,31 @@ def capability_gap_summary(group=None, freshness=None):
         return {'source': 'docs/core-capability-gaps.json',
                 'document': 'docs/core-capability-gaps.md', 'scope': data['scope'],
                 'recently_reviewed_gap_ids': [g['id'] for g in gaps if g['id'] in data.get('recently_reviewed_gap_ids', [])],
-                'live_health_check': False, 'items': [entry(g) for g in gaps]}
+                'live_health_check': False, 'items': [entry(g) for g in gaps],
+                'modeling_overview': _modeling_overview(data.get('modeling_overview', []), registered or {}, group)}
     except (OSError, ValueError, KeyError, TypeError):
         return {'available': False, 'note': '能力缺口盘点快照不可用，请核对项目文档；不能推断没有缺口。'}
+
+
+def _modeling_overview(entries, registered, group):
+    def entity_choices(schema):
+        if 'const' in schema:
+            return {schema['const']}
+        return set(schema.get('enum', ())) | {
+            option for branch in schema.get('anyOf', ()) for option in entity_choices(branch)
+        }
+
+    tool_names = ('get_catalog_item', 'create_catalog_item', 'update_catalog_item', 'delete_catalog_item')
+    if any(name not in registered or name in DISABLED_MODELING_PATCH_TOOLS for name in tool_names):
+        return []
+    supported = set.intersection(*[
+        entity_choices(registered[name].parameters.get('properties', {}).get('entity', {}))
+        for name in tool_names
+    ])
+    return [
+        {key: entry[key] for key in ('title', 'entities', 'summary', 'limitation') if key in entry}
+        for entry in entries if (group is None or group in entry['groups']) and set(entry['entities']) <= supported
+    ]
 
 
 @mcp.tool
@@ -250,7 +272,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
               'presentation': {'title': '当前能力说明',
                                'inventory_basis': '本次读取的工具注册表与显式策略；不是现场健康检查或事务验收。',
                                'display_rule': '能力介绍不显示处理时长、停留时间或历史盘点/核查日期。只说明当前支持范围、限制与待核实项。',
-                               'coverage': '概览覆盖全部非空业务分组，按实际工具及限制归纳；重点呈现近期质量、审批签名、SPC、采集、投料及开工准备入口。'},
+                               'coverage': '概览覆盖已接入的建模业务和全部非空工具分组，列出核心能力的限制与现场验收状态。'},
               'limitations': ['工具已注册不代表现场事务验收通过；权限、配置和状态由产品校验。',
                               '独立工单下发未核实；第1部分生产与整单完工已限定验收。数量损失的基础单/双单位及同产品单单位层级/跟踪载具已限定验收，真实Batch被MES原生禁止。',
                               '确认方式取决于当前对话设置和执行层策略，不能笼统声称所有写入都需逐项确认；缺失选择/参数或用户明确要求先确认时仍等待用户。',
@@ -271,7 +293,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
                           'always_confirm_in_app': policy.always_confirm,
                           'limitations': disabled.get(tool_name) or caveats.get(tool_name)}
     else:
-        result['capability_gaps'] = capability_gap_summary(group, result['freshness'])
+        result['capability_gaps'] = capability_gap_summary(group, result['freshness'], registered)
         entries = []
         for name, policy in TOOL_POLICIES.items():
             if name not in registered or not policy.default_visible or (group and policy.group != group):
