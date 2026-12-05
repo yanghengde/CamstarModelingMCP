@@ -1,6 +1,8 @@
 {
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
+  "reviewed_registry_tool_count": 385,
+  "recently_reviewed_gap_ids": ["G04", "G05", "G16", "G18"],
   "gaps": [
     {
       "id": "G01",
@@ -97,7 +99,7 @@
         "tools/component_issue_bulk.py",
         "tools/component_issue_bulk_receipts.py"
       ],
-      "next_step": "分模式补齐来源/批次/库存/替代关系及历史核对。"
+      "next_step": "使用可追溯的现场样本逐项验收新增模式、双单位和替代料，再扩展退料后补投等组合。"
     },
     {
       "id": "G05",
@@ -394,7 +396,7 @@
         "tools/document_files.py",
         "tools/catalog_modeling.py"
       ],
-      "next_step": "核实文件存储、访问权限、附件历史及文档版本。"
+      "next_step": "修复部署上传目录后核对非空文件与下载哈希，再验证附件挂接、移除的对象身份和原生历史。"
     },
     {
       "id": "G17",
@@ -436,9 +438,11 @@
         "Query/ProcessTimerInquiry"
       ],
       "code": [
-        "tools/container_auxiliary.py"
+        "tools/container_auxiliary.py",
+        "tools/production_reporting.py",
+        "tools/production_verification.py"
       ],
-      "next_step": "核实计时对象、状态和时间区间，不将页面耗时当作生产工时。"
+      "next_step": "在运行中的 Spec 计时样本验收 StopTimer，再核实 PauseTaskTimer 的任务选择与状态影响。"
     },
     {
       "id": "G19",

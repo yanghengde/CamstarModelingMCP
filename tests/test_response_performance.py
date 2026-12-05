@@ -24,6 +24,9 @@ def test_welcome_capabilities_button_uses_current_gap_overview():
     raw = asyncio.run(get_capabilities())
     reply = capabilities.render_capability_overview(question, raw)
     assert reply and '| 优先级 | 核心能力 | 当前状态 | 尚缺范围 |' in reply
+    assert f"当前进程注册了 {json.loads(raw)['registered_tool_count']} 个 MCP 工具。" in reply
+    recent = reply.split('## 最近复核', 1)[1].split('## 尚不支持', 1)[0]
+    assert '模式1支持首次完整单件序列投料' in recent and 'StopTimer' in recent
     assert '| P2 | 标签打印与补打 | 受限封装，现场写入待验收 |' in reply
     assert '固定版本标签与指定队列' in reply
 

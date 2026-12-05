@@ -79,9 +79,18 @@ def render_capability_overview(message, raw):
                          key=lambda item: (item['priority'], item['id']))
         lines = ['# 当前能力说明', '',
                  f'核心清单共 {len(items)} 项，{len(items) - len(pending)} 项已完成限定范围验收，'
-                 f'{len(pending)} 项仍有限制、缺口或待验收。注册情况取自当前进程。']
+                 f'{len(pending)} 项仍有限制、缺口或待验收。']
+        count = data.get('registered_tool_count')
+        if type(count) is int:
+            lines[-1] += f' 当前进程注册了 {count} 个 MCP 工具。'
         if data.get('freshness', {}).get('reload_required'):
             lines += ['', '**相关代码有变更尚未加载，当前可用范围以运行中的工具目录为准。**']
+        recent_ids = set(gaps.get('recently_reviewed_gap_ids', []))
+        recent = [item for item in items if item['id'] in recent_ids]
+        if recent:
+            lines += ['', '## 最近复核', '']
+            for item in recent:
+                lines.append('- **' + cell(item['title']) + '**。' + cell(item['current']))
         lines += ['', '## 尚不支持、受限或待验收', '',
                   '| 优先级 | 核心能力 | 当前状态 | 尚缺范围 |', '|---|---|---|---|']
         for item in pending:
@@ -106,6 +115,8 @@ def render_capability_overview(message, raw):
             lines.append('| ' + cell(group['label']) + ' | ' + '、'.join(sorted(actions)) + ' |')
         lines += ['', '<details><summary>查看已有能力和验收范围</summary>', '']
         for item in items:
+            if item['id'] in recent_ids:
+                continue
             lines.append('- **' + cell(item['title']) + '**。' + cell(item['current']))
             if item['status'] == 'implemented' and item.get('missing'):
                 lines.append('  - ' + cell(item['missing']))

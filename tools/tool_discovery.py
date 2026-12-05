@@ -29,6 +29,7 @@ def capability_gap_summary(group=None, freshness=None):
             return item
         return {'source': 'docs/core-capability-gaps.json',
                 'document': 'docs/core-capability-gaps.md', 'scope': data['scope'],
+                'recently_reviewed_gap_ids': [g['id'] for g in gaps if g['id'] in data.get('recently_reviewed_gap_ids', [])],
                 'live_health_check': False, 'items': [entry(g) for g in gaps]}
     except (OSError, ValueError, KeyError, TypeError):
         return {'available': False, 'note': '能力缺口盘点快照不可用，请核对项目文档；不能推断没有缺口。'}
@@ -235,7 +236,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'get_mfgorder_task_history': '当前执行记录不是请求到事务的审计关联；Modeling任务状态为0..3，不能混同Inquiry的1..4。',
         'execute_mfgorder_task_result': '受限单次确认提交；状态映射与现场执行待验收，结果unknown保留整个工单占用，不自动重试/解锁。',
     }
-    result = {'source': 'live MCP registry + explicit tool policies',
+    result = {'source': 'live MCP registry + explicit tool policies', 'registered_tool_count': len(registered),
               'presentation': {'title': '当前能力说明',
                                'inventory_basis': '本次读取的工具注册表与显式策略；不是现场健康检查或事务验收。',
                                'display_rule': '能力介绍不显示处理时长、停留时间或历史盘点/核查日期。只说明当前支持范围、限制与待核实项。',

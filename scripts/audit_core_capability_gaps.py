@@ -20,6 +20,17 @@ from core.http_client import get_headers
 REPORT = ROOT / 'docs/core-capability-gaps.json'
 
 
+def render_review_summary(report):
+    recent = set(report.get('recently_reviewed_gap_ids', []))
+    if not recent:
+        return []
+    lines = ['## 最近复核', '']
+    if count := report.get('reviewed_registry_tool_count'):
+        lines += [f'新启动的验证实例注册了 {count} 个 MCP 工具。现场验收状态见缺口总表。', '']
+    lines.extend(f"- **{g['id']} {g['title']}**。{g['current']}" for g in report['gaps'] if g['id'] in recent)
+    return lines + ['']
+
+
 def render_gap_table(report):
     labels = {'not_integrated': '未接入', 'partial': '部分支持', 'blocked': '执行门禁关闭',
               'contract_unconfirmed': '业务契约待确认', 'validation_pending': '验收与自动核对待补',
@@ -52,7 +63,7 @@ def render_document(report):
         '- [机器可读盘点及契约证据](core-capability-gaps.json)：保留目录分组、HTTP状态、相对地址、方法、请求schema字段/只读字段和响应摘要哈希。',
         '- `python scripts/audit_core_capability_gaps.py`：重新读取现场Swagger并更新本文及JSON；支持状态和优先级仍须随实现人工复核。',
         '- P1：生产/质量闭环优先候选；P2：扩展能力候选。优先级为本次建议，未自动排期。', '']
-    lines += render_gap_table(report)
+    lines += render_review_summary(report) + render_gap_table(report)
     lines += ['', '## 每项契约与后续验证', '']
     for g in report['gaps']:
         lines += [f"### {g['id']} {g['title']}", '',
