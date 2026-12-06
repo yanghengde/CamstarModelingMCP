@@ -37,6 +37,93 @@ def test_catalog_registration_and_routing():
     for entity in catalog.business.SERVICES:
         selected = select_tools(tools, [{'role': 'user', 'content': f'维护 {entity}'}])
         assert 'update_catalog_item' in {item['function']['name'] for item in selected}
+    selected = select_tools(tools, [{'role': 'user', 'content': '维护审批模板和决策清单'}])
+    assert 'update_catalog_item' in {item['function']['name'] for item in selected}
+
+
+def approval_contract(entity, method):
+    collection = next(iter(catalog.APPROVAL_COLLECTIONS[entity]))
+    string = {'type': 'string'}
+    number = {'type': 'integer'}
+    boolean = {'type': 'boolean'}
+    ref = {'type': 'object', 'properties': {'name': string, 'instanceId': string}}
+    if entity == 'ApprovalSheetTemplates':
+        row = {'approver': ref, 'approverRole': ref, 'sheetLevel': number, 'substituteOption': number,
+               'editOption': number, 'firstRoutedOn': string}
+        required = ['sheetLevel', 'substituteOption', 'editOption']
+        root_required = ['name', 'approvalDecisionList']
+    else:
+        row = {'name': string, 'decisionType': number, 'includeComments': boolean}
+        required = ['name']
+        root_required = ['name', collection, collection + '-Expanded']
+    row_ref = {'$ref': '#/components/schemas/Row'}
+    schema = {'type': 'object', 'required': root_required, 'properties': {
+        'name': string, 'approvalDecisionList': ref, collection: {'type': 'array', 'items': row_ref},
+        collection + '-Expanded': {'type': 'array', 'items': {'type': 'object', 'properties': {
+            'key': ref, 'index': number, 'listItemAction': string, 'value': row_ref,
+        }}},
+    }}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    path = '/api/' + entity + ('/{key}' if method == 'PUT' else '')
+    return method, path, op, {'Row': {'type': 'object', 'required': required, 'properties': row}}
+
+
+def test_create_approval_decision_list_accepts_explicit_additions(monkeypatch):
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=approval_contract('ApprovalDecisionLists', 'POST')))
+    monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    fields = {'Name': 'Choices', 'ApprovalDecisions-Expanded': [
+        {'ListItemAction': 'add', 'Value': {'Name': 'Accept', 'DecisionType': 10, 'IncludeComments': True}},
+        {'ListItemAction': 'add', 'Value': {'Name': 'Decline', 'DecisionType': 20}},
+    ]}
+    run(catalog.create_catalog_item('ApprovalDecisionLists', fields))
+    assert submit.await_args.args[:3] == ('ApprovalDecisionLists', 'POST', '/api/ApprovalDecisionLists')
+    assert submit.await_args.args[3]['approvalDecisions-Expanded'][0]['value']['includeComments'] is True
+    fields['ApprovalDecisions-Expanded'][1]['Value']['Name'] = 'accept'
+    assert run(catalog.create_catalog_item('ApprovalDecisionLists', fields))['submission_state'] == 'not_submitted'
+    assert submit.await_count == 1
+
+
+def test_create_approval_template_binds_configured_list_and_actors(monkeypatch):
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=approval_contract('ApprovalSheetTemplates', 'POST')))
+    monkeypatch.setattr(catalog, '_find', AsyncMock(return_value=[]))
+    resolve = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    submit = AsyncMock(return_value='{}')
+    monkeypatch.setattr(catalog, '_submit', submit)
+    fields = {'Name': 'Review', 'ApprovalDecisionList': {'Name': 'Choices'}, 'ApprovalEntries': [{
+        'Approver': {'Name': 'Reviewer'}, 'ApproverRole': {'Name': 'Quality'},
+        'SheetLevel': 1, 'EditOption': 1, 'SubstituteOption': 1,
+    }]}
+    run(catalog.create_catalog_item('ApprovalSheetTemplates', fields))
+    assert [call.args[1] for call in resolve.await_args_list] == ['ApprovalDecisionLists', 'Employees', 'Roles']
+    sent = submit.await_args.args[3]
+    assert sent['approvalDecisionList']['instanceId'] == sent['approvalEntries'][0]['approverRole']['instanceId'] == ID
+    fields['ApprovalEntries'][0]['FirstRoutedOn'] = '2026-12-06T01:00:00Z'
+    assert 'firstRoutedOn' in run(catalog.create_catalog_item('ApprovalSheetTemplates', fields))['error']
+    assert submit.await_count == 1
+
+
+def test_approval_decision_delta_targets_original_item_and_reads_back(monkeypatch):
+    entity = 'ApprovalDecisionLists'
+    entry_id = '00000000000000bb'
+    base = {'InstanceID': ID, 'Name': 'Choices'}
+    old = {'InstanceID': entry_id, 'Name': 'Accept', 'IncludeComments': False}
+    expanded = {**base, 'ApprovalDecisions': [old]}
+    updated = {**base, 'ApprovalDecisions': [{**old, 'IncludeComments': True}]}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=approval_contract(entity, 'PUT')))
+    writes = AsyncMock(return_value='✅ PUT succeeded (HTTP 204, empty body).')
+    reads = AsyncMock(side_effect=[json.dumps(row) for row in (base, expanded, base, updated)])
+    monkeypatch.setattr(catalog, 'request', writes)
+    monkeypatch.setattr(process_context, 'request', reads)
+    result = run(catalog.update_catalog_item(entity, ID, 'Choices', {'ApprovalDecisions-Expanded': [{
+        'key': {'instanceId': entry_id}, 'listItemAction': 'change', 'value': {'includeComments': True},
+    }]}))
+    assert result['submission_state'] == 'acknowledged'
+    assert result['field_checks'] == {'ApprovalDecisions': True}
+    assert writes.await_count == 1
+    assert reads.await_args.kwargs['params'] == {'$expand': 'ApprovalDecisions'}
 
 
 def test_business_rule_definition_resolves_handler_and_reads_expanded_data(monkeypatch):

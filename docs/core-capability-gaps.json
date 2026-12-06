@@ -5,6 +5,13 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "审批模板与决策清单",
+      "groups": ["material", "quality"],
+      "entities": ["ApprovalSheetTemplates", "ApprovalDecisionLists"],
+      "summary": "通过目录工具维护审批模板、审批条目、决策清单及决策项。查询可展开定义明细，已有明细支持按行增删改。",
+      "limitation": "现场 Swagger、列表和计数可读，当前两个目录均为空，写入及非空明细待现场验收。审批分派和签批使用现有审批事务及其校验。"
+    },
+    {
       "title": "业务流程与规则",
       "groups": ["material", "workflow", "spec"],
       "entities": ["BusinessProcessSpecs", "BusinessProcessWorkflows", "ActivitySpecs", "ActivityWorkflows", "BusinessRules", "BusinessRuleHandlers", "ScheduledBusinessRules", "Actions", "ActionRules", "ActionCategories", "SwitchingRules"],

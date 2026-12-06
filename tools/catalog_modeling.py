@@ -28,12 +28,13 @@ ShippingCatalog = Literal['ShipmentDestinations', 'ShipmentDestinationGrps', 'Pr
 RoutingCatalog = Literal['SchedulingRoutes', 'ERPRoutes', 'BillOfProcesses', 'ProductionProcesses']
 QualityConfiguration = Literal['ChecklistTemplates', 'ResponseSets', 'ProcessModelTemplates', 'ActivityTemplates',
                                'TriageSpecs', 'TrainingReqGroups', 'StartReasons']
+ApprovalCatalog = Literal['ApprovalSheetTemplates', 'ApprovalDecisionLists']
 OrderCatalog = Literal['SalesOrders', 'Customers', 'Vendors', 'OrderTypes', 'Owners']
 IdentityCatalog = Literal['SetupAccesses', 'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses',
                           'ESigRequirements', 'ESigRoleGroups', 'ESigMeanings', 'ShopFloorSettingses']
 ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReference | WorkInstructionEntity
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
-                  | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog
+                  | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog | ApprovalCatalog
                   | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 DelegationReasonEntity = Literal['DelegationReasonCodes']
@@ -52,6 +53,7 @@ RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'Resour
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     **business.SERVICES,
+    'ApprovalSheetTemplates': 'ApprovalSheetTemplateMaint', 'ApprovalDecisionLists': 'ApprovalDecisionListMaint',
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
     'BOMs': 'BOMMaint', 'ERPBOMs': 'ERPBOMMaint', 'ResourceBOMs': 'ResourceBOMMaint',
@@ -89,6 +91,19 @@ EntityService = {
     'ESigRoleGroups': 'ESigRoleGroupMaint', 'ESigMeanings': 'ESigMeaningMaint',
 }
 REVISIONED = {*get_args(RevisionEntity), 'BOMs'}
+APPROVAL_COLLECTIONS = {
+    'ApprovalSheetTemplates': {'approvalEntries': 'ApprovalEntries'},
+    'ApprovalDecisionLists': {'approvalDecisions': 'ApprovalDecisions'},
+}
+APPROVAL_TEMPLATE_FIELDS = {'approvalDecisionList', 'approvalRequired', 'fromStage', 'toStage', 'generalInstructions'}
+APPROVAL_DETAIL_FIELDS = {
+    'ApprovalSheetTemplates': {
+        'approver', 'approverRole', 'sheetLevel', 'substituteOption', 'editOption', 'entryRequired',
+        'completeWithinQty', 'completeWithinUOM', 'specialInstructions', 'plmApprovalCode', 'plmApprovalURL',
+    },
+    'ApprovalDecisionLists': {'name', 'decisionType', 'includeComments'},
+}
+CHECKED_DEFINITIONS = business.SERVICES.keys() | APPROVAL_COLLECTIONS.keys()
 IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
 PERSONNEL_ENTITIES = frozenset({'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses', 'ESigRequirements',
                                 'ESigRoleGroups', 'ESigMeanings'})
@@ -236,7 +251,7 @@ PROCESS_OVERRIDE_REFERENCES = {
     'trainingReqGroup': 'TrainingReqGroups',
 }
 DELTA_COLLECTIONS = {
-    **{entity: tuple(fields) for entity, fields in business.COLLECTIONS.items()},
+    **{entity: tuple(fields) for entity, fields in (business.COLLECTIONS | APPROVAL_COLLECTIONS).items()},
     **{entity: tuple(fields) for entity, fields in IDENTITY_COLLECTIONS.items()},
     'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
     'RecipeLists': ('tasks',), 'TrainingRequirements': ('trainers',),
@@ -275,6 +290,7 @@ DETAIL_COLLECTIONS.update({
     entity: {**business.COLLECTIONS.get(entity, {}), **business.SINGLETONS.get(entity, {})}
     for entity in business.COLLECTIONS.keys() | business.SINGLETONS.keys()
 })
+DETAIL_COLLECTIONS.update(APPROVAL_COLLECTIONS)
 ROUTES = {
     'list': ('GET', ''), 'get': ('GET', '/{key}'), 'count': ('GET', '/$count'),
     'selection_values': ('POST', '/RequestSelectionValues'), 'create': ('POST', ''),
@@ -615,6 +631,8 @@ def _body(entity, fields, contract, *, require_fields=False):
         _validate_repair_fields(entity, payload, method, schema, schemas)
     elif entity in business.SERVICES and not path.endswith('/RequestSelectionValues'):
         _validate_business_definition(entity, payload, method, schema, schemas)
+    elif entity in APPROVAL_COLLECTIONS and not path.endswith('/RequestSelectionValues'):
+        _validate_approval_definition(entity, payload, method, schema, schemas)
     elif entity == 'TrainingReqGroups' and not path.endswith('/RequestSelectionValues'):
         for collection in DELTA_COLLECTIONS[entity]:
             _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
@@ -740,6 +758,56 @@ def _validate_equipment_fields(entity, payload):
 def _catalog_detail_values(payload, field):
     return [*(payload.get(field) or ()), *(delta['value'] for delta in payload.get(field + '-Expanded') or ()
                                            if isinstance(delta, dict) and delta.get('value') is not None)]
+
+
+def _approval_write_fields(entity, method):
+    collection = next(iter(APPROVAL_COLLECTIONS[entity]))
+    allowed = {'name', 'description', 'notes', collection + '-Expanded'}
+    if entity == 'ApprovalSheetTemplates':
+        allowed.update(APPROVAL_TEMPLATE_FIELDS)
+    if method == 'POST':
+        allowed.add(collection)
+    return allowed
+
+
+def _validate_approval_definition(entity, payload, method, schema, schemas):
+    collection = next(iter(APPROVAL_COLLECTIONS[entity]))
+    if method == 'PUT' and collection in payload:
+        raise ValueError(f'修改已有明细请使用 {collection}-Expanded 单独定位增删改项。')
+    if invalid := payload.keys() - _approval_write_fields(entity, method):
+        raise ValueError('审批配置不接受字段 ' + ', '.join(sorted(invalid)) + '。')
+    if 'approvalDecisionList' in payload and payload['approvalDecisionList'] is None:
+        raise ValueError('审批模板需关联决策清单。')
+    for key in (collection, collection + '-Expanded'):
+        if key in payload and not isinstance(payload[key], list):
+            raise ValueError(f'{key} 须为数组。')
+    _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
+    for row in _catalog_detail_values(payload, collection):
+        if invalid := row.keys() - APPROVAL_DETAIL_FIELDS[entity]:
+            raise ValueError('审批定义明细不接受字段 ' + ', '.join(sorted(invalid)) + '。')
+        if collection == 'approvalDecisions':
+            if 'name' in row:
+                _nonempty(row['name'], '决策项名称')
+        else:
+            if 'sheetLevel' in row and row['sheetLevel'] < 1:
+                raise ValueError('审批层级须为正整数，同层条目可以并行。')
+            qty, uom = row.get('completeWithinQty'), row.get('completeWithinUOM')
+            if (qty is not None and qty < 0) or (uom is not None and uom not in (0, 1, 24, 168)):
+                raise ValueError('期限数量须为非负数，期限单位为 0（未设）、1（小时）、24（天）或 168（周）。')
+            if qty and 'completeWithinUOM' in row and not uom:
+                raise ValueError('设置期限数量时须使用有效期限单位。')
+
+
+async def _check_approval_references(entity, payload):
+    if entity == 'ApprovalSheetTemplates':
+        ctx = ReadContext()
+        if 'approvalDecisionList' in payload:
+            payload['approvalDecisionList'] = await _resolve_catalog_reference(
+                ctx, 'ApprovalDecisionLists', payload['approvalDecisionList'])
+        for row in _catalog_detail_values(payload, 'approvalEntries'):
+            for field, recipient in (('approver', 'Employees'), ('approverRole', 'Roles')):
+                if row.get(field) is not None:
+                    row[field] = await _resolve_catalog_reference(ctx, recipient, row[field])
 
 
 def _validate_business_definition(entity, payload, method, schema, schemas):
@@ -987,6 +1055,9 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in APPROVAL_COLLECTIONS:
+        await _check_approval_references(entity, payload)
+        return
     if entity in business.SERVICES:
         await _check_business_references(entity, payload, target)
         return
@@ -1462,7 +1533,7 @@ async def _target(entity, instance_id, name, revision):
     ref = {'InstanceID': identifier(instance_id), 'Name': _nonempty(name, 'expected_name')}
     if entity in REVISIONED:
         ref['Revision'] = _nonempty(revision, 'expected_revision')
-    elif entity in business.SERVICES and revision is not None:
+    elif entity in CHECKED_DEFINITIONS and revision is not None:
         raise ValueError('该实体按名称管理，无版本参数。')
     row = await ReadContext(1).resolve(entity, ref, revisioned=entity in REVISIONED)
     if row.get('IsFrozen') is True or row.get('InstanceLocked') is True:
@@ -1531,20 +1602,20 @@ async def _expand_catalog_details(ctx, entity, base, fields, *, collection_read=
     return {**base, **data} if '$select' in params else data
 
 
-def _business_readback_checks(entity, body, after, originals):
-    collections = business.COLLECTIONS.get(entity, {})
+def _definition_readback_checks(entity, body, after, originals):
+    details = DETAIL_COLLECTIONS.get(entity, {})
     actual_keys = {key.casefold(): key for key in after}
     checks = {}
     for key, value in body.items():
         if key.endswith('-Expanded'):
-            field = collections[key.removesuffix('-Expanded')]
+            field = details[key.removesuffix('-Expanded')]
             rows = after.get(field)
             checks[field] = isinstance(rows, list) and not _has_next_link(after) and all(
                 _managed_delta_verified(rows, delta, originals.get(field, {}).get(position))
                 for position, delta in enumerate(value)
             )
         else:
-            field = collections.get(key, business.SINGLETONS.get(entity, {}).get(key, key))
+            field = details.get(key, key)
             actual_field = actual_keys.get(field.casefold(), field)
             checks[actual_field] = actual_field in after and (
                 _readback_matches(key, after[actual_field], value) if key in ('startDate', 'endDate')
@@ -1559,7 +1630,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
     verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or (
         entity in MAINTENANCE_ENTITIES or entity in EQUIPMENT_ENTITIES or entity in QUALITY_TEMPLATES
         or entity in ORDER_SHIPPING_ENTITIES or entity in FOUNDATION_ENTITIES or entity in REPAIR_ENTITIES
-        or entity in business.SERVICES
+        or entity in CHECKED_DEFINITIONS
     )
     if entity in IDENTITY_ENTITIES:
         result.pop('mes_response')
@@ -1586,7 +1657,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                 result['readback_required'] = True
         else:
             ref = {'InstanceID': instance_id} if instance_id else {'Name': name}
-            if instance_id and name is not None and entity in business.SERVICES:
+            if instance_id and name is not None and entity in CHECKED_DEFINITIONS:
                 ref['Name'] = name
             if revision is not None:
                 ref['Revision'] = revision
@@ -1619,8 +1690,8 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                                   jobType='JobType', isSimpleMode='IsSimpleMode', documentSet='DocumentSet')
                 checks = {field: field in result['readback'] and _readback_matches(key, result['readback'][field], body[key])
                           for key, field in fields.items() if key in body}
-                if entity in business.SERVICES:
-                    checks = _business_readback_checks(entity, body, result['readback'], originals or {})
+                if entity in CHECKED_DEFINITIONS:
+                    checks = _definition_readback_checks(entity, body, result['readback'], originals or {})
                     if not result.get('readback_details_complete', True):
                         result['readback_required'] = True
                 if checks:
@@ -1680,7 +1751,7 @@ async def get_catalog_item(
     """读取目录实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。include_details 展开已接入的明细，detail_fields 可指定原生明细字段。"""
     try:
         _route(entity, 'get')
-        if entity in business.SERVICES and entity not in REVISIONED and revision is not None:
+        if entity in CHECKED_DEFINITIONS and entity not in REVISIONED and revision is not None:
             raise ValueError('该实体按名称管理，无版本参数。')
         ref = reference(name, identifier(instance_id) if instance_id is not None else None, revision)
         ctx = ReadContext(3 if include_details or detail_fields is not None else 2)
@@ -1756,6 +1827,12 @@ async def get_catalog_contract(
                     key for key, schema in out['schema'].get('properties', {}).items()
                     if key.casefold() in allowed and not schema.get('readOnly')
                 ]
+            if operation in ('create', 'update') and entity in APPROVAL_COLLECTIONS:
+                out['writable_fields'] = [
+                    key for key, schema in out['schema'].get('properties', {}).items()
+                    if key in _approval_write_fields(entity, method) and not schema.get('readOnly')
+                ]
+                out['detail_writable_fields'] = sorted(APPROVAL_DETAIL_FIELDS[entity])
             if operation in ('create', 'update', 'revise') and entity in DELTA_COLLECTIONS:
                 out['delta_fields'] = [
                     collection + '-Expanded' for collection in DELTA_COLLECTIONS[entity]
@@ -1878,9 +1955,10 @@ async def update_catalog_item(
             if new_name != target['Name'] and await _find(entity, new_name):
                 raise ValueError('新名称已存在。')
         method, path, _, _ = contract
-        if entity in business.SERVICES:
+        if entity in CHECKED_DEFINITIONS:
+            collections = DETAIL_COLLECTIONS.get(entity, {})
             edited = {
-                key: field for key, field in business.COLLECTIONS.get(entity, {}).items()
+                key: field for key, field in collections.items()
                 if any((row.get('listItemAction') or 'change') != 'add' for row in body.get(key + '-Expanded') or ())
             }
             originals = {}
@@ -1889,6 +1967,10 @@ async def update_catalog_item(
                 for key, field in edited.items():
                     indexes = _catalog_delta_indexes(field, body[key + '-Expanded'], before)
                     originals[field] = {position: before[field][index] for position, index in indexes.items()}
+                    if entity in APPROVAL_COLLECTIONS and any(
+                        _value(row, 'IsFrozen') is True for row in originals[field].values()
+                    ):
+                        raise ValueError('审批定义明细已冻结。')
             return await _submit(entity, method, path.format(key=instance_id), body, instance_id=instance_id,
                                  name=body.get('name', expected_name), revision=expected_revision, originals=originals)
         return await _submit(entity, method, path.format(key=instance_id), body, instance_id=instance_id,
