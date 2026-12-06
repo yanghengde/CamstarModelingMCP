@@ -520,8 +520,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "支持过程计时建模、容器当前计时查询、指定Spec计时器的StopTimer及唯一明确运行任务计时器的PauseTaskTimer计划。",
-      "missing": "现场未找到运行中的计时样本，停止及暂停待写入验收。并行任务计时、签名或培训要求的暂停场景仍受限。",
+      "current": "支持过程计时建模、当前计时与任务要求诊断、按ID停止Spec或明确任务启动的过程计时器，以及单一运行任务计时器的暂停。原生时间核验保留7位小数。",
+      "missing": "当前MES未找到运行计时器或原生暂停历史样本，停止和暂停待写入验收。并行暂停的原生选中规则及签名/培训暂停链路仍待核实。",
       "contracts": [
         "Shopfloor/PauseTaskTimer",
         "Shopfloor/StopTimer",
@@ -533,7 +533,7 @@
         "tools/production_reporting.py",
         "tools/production_verification.py"
       ],
-      "next_step": "准备隔离的运行计时样本，验收 StopTimer 和 PauseTaskTimer 的原生历史与状态变化。"
+      "next_step": "使用隔离的运行计时样本验收目标停止和任务暂停，核对同一容器多任务时的原生选中规则以及签名与培训校验。"
     },
     {
       "id": "G19",

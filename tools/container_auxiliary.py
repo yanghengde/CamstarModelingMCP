@@ -3,12 +3,12 @@ import asyncio
 import json
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Literal
 
 from core.modeling_payload import normalize_modeling_payload
 from core.http_client import request
 from tools import mcp, production_reporting as p
+from tools.collection_validation import timestamp_ticks
 from tools.component_corrections import native_contract
 from tools.container_lifecycle import persistent_state
 from tools.modeling_details import raw_json, _has_next_link
@@ -67,12 +67,14 @@ async def label_history(cid, summary_id=None, limit=20):
     )
 
 
-async def active_timers(cid, limit, timer_id=None):
+async def active_timers(cid, limit, timer_id=None, *, include_requirements=False):
     exact_timer = f" AND t.TimerId='{p.identifier(timer_id)}'" if timer_id is not None else ''
+    requirement_fields = (',task.IsFrozen AS TaskIsFrozen,task.ESigRequirementId,task.TrainingReqGroupId,'
+                          'task.TaskListId,task_timer.StartTimerId AS TaskProcessTimerId' if include_requirements else '')
     return await p.query_rows(
         f'SELECT TOP {limit} t.TimerId,t.ParentId AS CurrentStatusId,t.ProcessTimerId,'
         't.ProcessTimerName,t.ProcessTimerRevision,t.StartTimeGMT,t.EndTimeGMT,t.IsStoped,'
-        't.SpecStartTimerID,t.TaskStartTimerID,t.ChangeCount,task.TaskItemId,task.TaskItemName '
+        't.SpecStartTimerID,t.TaskStartTimerID,t.ChangeCount,task.TaskItemId,task.TaskItemName' + requirement_fields + ' '
         'FROM Container c JOIN Timer t ON t.ParentId=c.CurrentStatusId '
         'LEFT JOIN StartTimerTaskDtl task_timer ON task_timer.StartTimerTaskDtlId=t.TaskStartTimerID '
         'LEFT JOIN TaskItem task ON task.TaskItemId=task_timer.ParentId '
@@ -137,26 +139,89 @@ async def task_timer_binding(timer, requested_task_id):
         raise ValueError('当前计时器的任务配置未唯一匹配。')
     task = rows[0]
     if (task.get('StartTimerTaskDtlId') != detail_id or task.get('StartTimerId') != timer.get('ProcessTimerId')
-            or task.get('TaskItemId') != requested_task_id or not task.get('TaskItemName')
-            or p.sql_boolean(task.get('IsFrozen'), '任务冻结状态')
-            or any(key not in task or task[key] for key in ('ESigRequirementId', 'TrainingReqGroupId'))):
-        raise ValueError('任务、原计时器或任务签名/培训配置超出此暂停范围。')
+            or task.get('TaskItemId') != requested_task_id or not task.get('TaskItemName')):
+        raise ValueError('当前计时器未匹配到明确的原任务和计时定义。')
+    blockers = task_timer_blockers(task, 'IsFrozen')
+    if blockers:
+        raise ValueError('任务计时操作受限。' + '、'.join(blockers))
     p.identifier(task['TaskListId'])
     return task
+
+
+def task_timer_blockers(task, frozen_field):
+    blockers = []
+    if frozen_field not in task or task[frozen_field] is None:
+        blockers.append('任务冻结状态未知')
+    elif p.sql_boolean(task[frozen_field], '任务冻结状态'):
+        blockers.append('任务已冻结')
+    for key, label in (('ESigRequirementId', '电子签名'), ('TrainingReqGroupId', '培训')):
+        if key not in task:
+            blockers.append(f'任务{label}配置未知')
+        elif task[key]:
+            blockers.append(f'任务配置了{label}要求')
+    return blockers
+
+
+async def unsigned_process_timer(process_id):
+    rows = await p.query_rows(
+        'SELECT TOP 2 t.ProcessTimerId,t.TimerType,t.ChangeCount,'
+        'lo.ProcessTimerDtlId AS MinId,lo.TimerAction AS MinAction,lo.ESigRequirementId AS MinSignature,'
+        'hi.ProcessTimerDtlId AS MaxId,hi.TimerAction AS MaxAction,hi.ESigRequirementId AS MaxSignature '
+        'FROM ProcessTimer t LEFT JOIN ProcessTimerDtl lo ON lo.ProcessTimerDtlId=t.ProcessTimerMinTimeDtlId '
+        'LEFT JOIN ProcessTimerDtl hi ON hi.ProcessTimerDtlId=t.ProcessTimerMaxTimeDtlId '
+        f"WHERE t.ProcessTimerId='{p.identifier(process_id)}'"
+    )
+    if len(rows) != 1 or rows[0].get('ProcessTimerId') != process_id:
+        raise ValueError('未唯一核实原过程计时定义。')
+    record = rows[0]
+    bounds = {1: ('Min',), 2: ('Max',), 3: ('Min', 'Max')}.get(
+        p.sql_number(record.get('TimerType'), '过程计时类型', integer=True))
+    if not bounds:
+        raise ValueError('过程计时阈值类型未知。')
+    for bound in bounds:
+        p.identifier(record.get(bound + 'Id'))
+        if (p.sql_number(record.get(bound + 'Action'), '计时阈值动作', integer=True) not in (1, 2)
+                or bound + 'Signature' not in record or record[bound + 'Signature']):
+            raise ValueError('过程计时阈值的签名要求非空或动作未知。')
+    return record
+
+
+def timer_readiness(rows, limit):
+    result = []
+    for row in rows[:limit]:
+        spec_origin, task_origin = bool(row.get('SpecStartTimerID')), bool(row.get('TaskStartTimerID'))
+        common = []
+        pause = []
+        if spec_origin == task_origin or row.get('EndTimeGMT'):
+            common.append('当前计时来源或运行状态不明确')
+        elif task_origin:
+            if not row.get('TaskItemId') or row.get('TaskProcessTimerId') != row.get('ProcessTimerId'):
+                common.append('任务或过程计时定义未匹配')
+            common.extend(task_timer_blockers(row, 'TaskIsFrozen'))
+            if len(rows) > 1:
+                pause.append('存在并行计时器，暂停目标尚未核实')
+        else:
+            pause.append('Spec 启动的计时器使用停止操作')
+        result.append({'timer_id': row.get('TimerId'), 'task_id': row.get('TaskItemId'),
+                       'origin': 'task' if task_origin and not spec_origin else 'spec' if spec_origin and not task_origin else 'unknown',
+                       'stop_blockers': common, 'pause_blockers': common + pause})
+    return result
 
 
 @mcp.tool
 async def get_container_auxiliary_history(
     container_name: str, kind: Literal['labels', 'timers', 'shipping', 'attachments', 'current_attachments'],
     container_instance_id: str | None = None,
-    limit: int = 20, include_active_timers: bool = False,
+    limit: int = 20, include_active_timers: bool = False, include_timer_readiness: bool = False,
 ) -> str:
-    """读取容器标签、计时、发运或附件历史。current_attachments 查询当前有效附件，计时可附带当前未停止的计时器。"""
+    """读取容器标签、计时、发运或附件历史。计时可附带原生运行计时器，include_timer_readiness 另外列出任务冻结、签名、培训及并行暂停限制。"""
     try:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit 应为 1..100。')
         if include_active_timers and kind != 'timers':
             raise ValueError('include_active_timers 仅适用于 timers。')
+        if include_timer_readiness and not include_active_timers:
+            raise ValueError('include_timer_readiness 须配合 include_active_timers。')
         _, cid = await p.container_state(container_name, container_instance_id)
         extra = {}
         if kind == 'labels':
@@ -169,9 +234,13 @@ async def get_container_auxiliary_history(
                 'ORDER BY d.StartTimeGMT DESC,d.ProcessTimerHistoryDetailId'
             )
             if include_active_timers:
-                active = await active_timers(cid, limit + 1)
+                active = await (active_timers(cid, limit + 1, include_requirements=True)
+                                if include_timer_readiness else active_timers(cid, limit + 1))
                 extra.update(active_timers=active[:limit], active_timers_truncated=len(active) > limit,
                              active_scope='容器当前状态下未停止的原生计时器')
+                if include_timer_readiness:
+                    extra['timer_readiness'] = timer_readiness(active, limit)
+                    extra['timer_readiness_scope'] = '只读配置诊断，执行权限及原生签名校验仍由事务核实。'
         elif kind == 'shipping':
             rows = await p.query_rows(
                 f'SELECT TOP {limit + 1} h.HistoryMainlineId,h.TxnId,h.TxnDateGMT,h.ReversalStatus,'
@@ -202,8 +271,13 @@ async def get_container_auxiliary_history(
 
 
 def gmt_timestamp(value):
-    parsed = datetime.fromisoformat(value)
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    # A timezone-less value comes from a native GMT column. Preserve all seven fractional digits.
+    if not isinstance(value, str):
+        raise ValueError('原生计时 GMT 时间缺失。')
+    value = value.replace(' ', 'T', 1)
+    if len(value) >= 19 and not any(marker in value[19:] for marker in ('Z', '+', '-')):
+        value += 'Z'
+    return timestamp_ticks(value)
 
 
 async def snapshot(args):
@@ -247,10 +321,19 @@ async def snapshot(args):
             raise ValueError('该计时器不属于容器当前状态，或已停止。')
         timer = rows[0]
         p.identifier(timer.get('ProcessTimerId'))
-        p.identifier(timer.get('SpecStartTimerID'))
-        if (timer.get('TaskStartTimerID') or not timer.get('ProcessTimerName')
+        spec_start, task_start = timer.get('SpecStartTimerID'), timer.get('TaskStartTimerID')
+        if (bool(spec_start) == bool(task_start) or not timer.get('ProcessTimerName')
                 or not timer.get('ProcessTimerRevision') or timer.get('EndTimeGMT')):
-            raise ValueError('当前仅接入明确由 Spec 启动且尚未结束的过程计时器。')
+            raise ValueError('须使用有唯一 Spec 或任务来源且尚未结束的过程计时器。')
+        if task_start:
+            if not p.sql_boolean(row.get('InProcess'), '进站状态'):
+                raise ValueError('停止任务启动的过程计时器须处于进站状态。')
+            dependencies['task'] = await task_timer_binding(timer, p.identifier(args.get('task_instance_id')))
+            dependencies['process_timer_definition'] = await unsigned_process_timer(timer['ProcessTimerId'])
+        else:
+            p.identifier(spec_start)
+            if args.get('task_instance_id') is not None:
+                raise ValueError('Spec 计时器应省略 task_instance_id。')
         gmt_timestamp(timer['StartTimeGMT'])
         same_start = await p.query_rows(
             'SELECT TOP 2 peer.TimerId FROM Timer t JOIN Timer peer ON peer.ParentId=t.ParentId '
@@ -269,6 +352,8 @@ async def snapshot(args):
                 or p.sql_number(row['CurrentHoldCount'], '冻结数', integer=True) != 0):
             raise ValueError('暂停任务计时限已进站、活动且未冻结、未返工的容器。')
         rows = await active_timers(cid, 2)
+        if len(rows) > 1:
+            raise ValueError('当前有多个运行计时器，PauseTaskTimer 的目标无法按计时器 ID 精确指定。')
         if (len(rows) != 1 or rows[0].get('TimerId') != timer_id
                 or rows[0].get('CurrentStatusId') != row.get('CurrentStatusId') or rows[0].get('EndTimeGMT')
                 or rows[0].get('SpecStartTimerID')):
@@ -468,7 +553,7 @@ async def prepare_container_auxiliary_action(
     document_name: str | None = None, document_revision: str | None = None,
     task_instance_id: str | None = None, pause_reason: str | None = None,
 ) -> str:
-    """准备发运、标签、停止过程计时、暂停明确任务计时或固定版本文档附件计划。使用execute_production_station_transition提交。"""
+    """准备发运、标签、停止过程计时、暂停明确任务计时或固定版本文档附件计划。stop_timer 须指定计时器ID，任务启动的计时器还须指定对应任务ID。使用execute_production_station_transition提交。"""
     try:
         inputs = dict(shipment_destination=shipment_destination, label_count=label_count,
                       label_definition=label_definition, label_revision=label_revision, print_queue=print_queue,
@@ -478,7 +563,7 @@ async def prepare_container_auxiliary_action(
         allowed = {'ship': {'shipment_destination'},
                    'print_label': {'label_count', 'label_definition', 'label_revision', 'print_queue'},
                    'reprint_label': {'label_count', 'label_history_id', 'reprint_reason'},
-                   'stop_timer': {'timer_instance_id'}, 'pause_task_timer': {'timer_instance_id', 'task_instance_id', 'pause_reason'},
+                   'stop_timer': {'timer_instance_id', 'task_instance_id'}, 'pause_task_timer': {'timer_instance_id', 'task_instance_id', 'pause_reason'},
                    'attach_document': {'document_name', 'document_revision'},
                    'detach_document': {'document_name', 'document_revision'}}
         if action not in allowed or any(v is not None and k not in allowed[action] for k, v in inputs.items()):
@@ -492,9 +577,15 @@ async def prepare_container_auxiliary_action(
         with p.db_connect() as db:
             db.execute('INSERT INTO plans VALUES (?,?,?,?,?,NULL)', (key, signature,
                        raw_json({'arguments': args, 'snapshot': snap}), 'ready', time.time()))
-        return raw_json({'plan_id': key, 'plan_digest': signature, 'state': 'ready', 'request': snap['body'],
-                         'service': snap['service'], 'execute_tool': 'execute_production_station_transition',
-                         'verify_tool': 'verify_production_transaction',
-                         'outcome_review_tool': 'review_container_throughput', 'writes_executed': False})
+        result = {'plan_id': key, 'plan_digest': signature, 'state': 'ready', 'request': snap['body'],
+                  'service': snap['service'], 'execute_tool': 'execute_production_station_transition',
+                  'verify_tool': 'verify_production_transaction',
+                  'outcome_review_tool': 'review_container_throughput', 'writes_executed': False}
+        if action in ('stop_timer', 'pause_task_timer'):
+            timer = snap['dependencies']['timer']
+            result['timer_context'] = {'timer_id': timer['TimerId'], 'start_gmt': timer.get('StartTimeGMT'),
+                                       'origin': 'task' if timer.get('TaskStartTimerID') else 'spec',
+                                       'task_id': snap['dependencies'].get('task', {}).get('TaskItemId')}
+        return raw_json(result)
     except (ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError) as exc:
         return raw_json({'executable': False, 'error': str(exc) or '准备超时。'})

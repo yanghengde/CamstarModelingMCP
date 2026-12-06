@@ -18,16 +18,17 @@ GROUP_TERMS = {
     "operation": r"operation|工序|工作中心",
     "product": r"product|产品|bom|物料清单",
     "mfgorder": r"mfgorder|工单|订单|生产进度|报工|良品|工时|人时|历时|worktime|labor|yield|整单完工|整单收尾|完工量|开工准备|开工配置|前置任务|后置任务|过程任务|待执行任务|待办任务",
-    "container": r"carrier|载具|container|容器|追溯|父子|拆分|合并|拆批|合批|装箱|拆箱|split|combine|associate|disassociate|序列号|批次|在制|过站|移站|进站|出站|开工|挂起|释放|返工|不良|报工|吞吐|thruput|throughput|加工量|工时|人时|worktime|labor|整单完工|工单完工|发运|标签|补打|计时器|(?:过程|运行|停止|暂停)计时|stoptimer|\bship\b",
+    "container": r"carrier|载具|container|容器|追溯|父子|拆分|合并|拆批|合批|装箱|拆箱|split|combine|associate|disassociate|序列号|批次|在制|过站|移站|进站|出站|开工|挂起|释放|返工|不良|报工|吞吐|thruput|throughput|加工量|工时|人时|worktime|labor|整单完工|工单完工|发运|标签|补打|计时器|(?:过程|运行|停止|暂停)计时|stoptimer|pausetasktimer|任务计时|\bship\b",
     "reference": r"uom|计量单位|单位|allowmove|编号|层级|产线|产品类型|numbering|level|mfgline|producttype",
     "query": r"query|inquiry|sql|历史|状态|进度|在制|追溯",
     "excel": r"excel|csv|表格|附件|导入|上传",
 }
-WRITE_TERMS = re.compile(r"保存草稿|补齐|补充资料|正式提交|提交事件|提交草稿|转派|委托给|(?:角色替代|角色授权).{0,20}(?:批准|拒绝|签批)|(?:批准|拒绝|签批).{0,20}(?:角色替代|角色授权)|挂接审批|挂接检查表|挂审批|重提|重新提交审批|发起审批|路由|取消审批|撤回审批|开启|重开|重新分派|分派|reassign|reopen|损失|扣量|报废|scrap|loss|冻结|解冻|关闭|登记|创建|新建|新增|修改|更新|调整|调到|变更|改成|改为|删除|重建|绑定|解绑|升版|导入|启动|开工|移站|过站|进站|出站|返工|不良|投料|补投|确认|继续执行|挂起|释放|create|update|delete|patch|start|move|rework|import", re.I)
+WRITE_TERMS = re.compile(r"保存草稿|补齐|补充资料|正式提交|提交事件|提交草稿|转派|委托给|(?:角色替代|角色授权).{0,20}(?:批准|拒绝|签批)|(?:批准|拒绝|签批).{0,20}(?:角色替代|角色授权)|挂接审批|挂接检查表|挂审批|重提|重新提交审批|发起审批|路由|取消审批|撤回审批|开启|重开|重新分派|分派|reassign|reopen|损失|扣量|报废|scrap|loss|冻结|解冻|关闭|登记|创建|新建|新增|修改|更新|调整|调到|变更|改成|改为|删除|重建|绑定|解绑|升版|导入|启动|开工|移站|过站|进站|出站|返工|不良|投料|补投|确认|继续执行|(?:停止|暂停).{0,8}计时|stoptimer|pausetasktimer|挂起|释放|create|update|delete|patch|start|move|rework|import", re.I)
 # Exact original paragraphs, tagged by the domains whose tools need them.
 # Empty domains are global discovery/safety rules. Keep the full constant for
 # diagnostics and compatibility; runtime requests use routing_instructions().
 ROUTING_SECTIONS = [
+    (("container",), "用get_container_auxiliary_history(kind=timers, include_active_timers=true, include_timer_readiness=true)读取当前计时及任务限制。停止明确计时器用prepare_container_auxiliary_action(action=stop_timer)，任务启动的计时器须另给task_instance_id。用户明确要求暂停任务时使用pause_task_timer，须有唯一运行计时器、原任务和暂停原因。并行、签名或培训要求不满足时保留暂停限制，不能自动改成StopTimer。确认后单次执行，并用原生历史及原ID核实。"),
     (("quality",), "给独立Active质量事件首次挂接检查表用prepare_quality_event_checklist_assignment，须明确模板名称和固定版本。关闭已保存且必填完整的检查表事件用prepare_quality_event_closure(allow_completed_checklist=true)。逻辑删除独立未提交Pending草稿用prepare_quality_event_draft_deletion，须核对原事件ID及说明。三项均经系统确认单次提交。召回编号和RMA编号用已有prepare_quality_event_data_update。任意自定义资料、草稿分类和检查表响应写入避免套用这些入口。"),
     (('quality',), '参数原始走势图用get_spc_parameter_trend：先get_container_collection_history(parameter_name=明确参数名)定位原始历史ID/GMT，再按GMT先后选择同参数/定义版本/单位/过程的完整首末区间，最多100点。scope_kind默认container同一容器；仅明确跨容器过程范围时选process，不能为凑连续窗口跨容器补点。不要求基线或控制限，不为画图编造控制配置。值、GMT和未冲销排除记录均保留；存在排除记录不等于已核实当前排除/恢复状态。该趋势无控制限、不判异、不登记、不放行；明确要求控制图/判异时仍用原SPC分析及其独立基线/控制配置门禁。'),
     (('container', 'mfgorder', 'query', 'product', 'workflow', 'spec', 'operation', 'resource'),

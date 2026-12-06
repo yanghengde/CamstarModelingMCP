@@ -92,6 +92,22 @@ def test_timer_history_can_include_only_the_current_container_status_timers(monk
     assert 't.ParentId=c.CurrentStatusId' in sql and f"c.ContainerId='{ID}' AND t.IsStoped=0" in sql
 
 
+def test_timer_readiness_exposes_task_requirements_and_parallel_limit(monkeypatch):
+    task = {'TimerId': OTHER, 'TaskStartTimerID': '3'*16, 'TaskItemId': '4'*16, 'ProcessTimerId': '5'*16,
+            'TaskProcessTimerId': '5'*16, 'TaskIsFrozen': False, 'ESigRequirementId': '', 'TrainingReqGroupId': '6'*16}
+    spec = {'TimerId': '7'*16, 'SpecStartTimerID': '8'*16}
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({}, ID)))
+    query = AsyncMock(side_effect=[[], [task, spec]])
+    monkeypatch.setattr(production, 'query_rows', query)
+    timeline = run(auxiliary.get_container_auxiliary_history(
+        'C', 'timers', limit=1, include_active_timers=True, include_timer_readiness=True))
+    row = timeline['timer_readiness'][0]
+    assert timeline['active_timers_truncated'] and row['origin'] == 'task'
+    assert row['stop_blockers'] == ['任务配置了培训要求']
+    assert '存在并行计时器，暂停目标尚未核实' in row['pause_blockers']
+    assert 'task_timer.StartTimerId AS TaskProcessTimerId' in query.await_args.args[0]
+
+
 def test_attachment_history_returns_only_the_resolved_container(monkeypatch):
     monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({}, ID)))
     query = AsyncMock(side_effect=[[{'ObjectInstanceId': ID, 'IsDetached': 'true'}], [{'ObjectInstanceId': OTHER}]])
@@ -282,3 +298,61 @@ def test_stop_timer_binds_the_original_timer_and_rejects_running_state(monkeypat
     with pytest.raises(ValueError, match='仍在运行'):
         asyncio.run(auxiliary.receipt(snap, header))
     assert asyncio.run(auxiliary.receipt(snap, header))['effect'] == 'mes_process_timer_stopped'
+
+
+def test_stop_task_origin_requires_explicit_task_and_does_not_send_pause(monkeypatch, tmp_path):
+    status_id, process_id, start_id, task_id = '3'*16, '4'*16, '5'*16, '6'*16
+    monkeypatch.setattr(production, 'PLAN_DB', tmp_path / 'production.sqlite')
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({'Status': 1}, ID)))
+    monkeypatch.setattr(auxiliary, 'persistent_state', AsyncMock(return_value={
+        'Status': 1, 'CurrentStatusId': status_id, 'CurrentHoldCount': 0, 'InRework': False, 'InProcess': True,
+    }))
+    timer = {'TimerId': OTHER, 'CurrentStatusId': status_id, 'ProcessTimerId': process_id,
+             'ProcessTimerName': 'Wait', 'ProcessTimerRevision': 'A', 'SpecStartTimerID': None,
+             'TaskStartTimerID': start_id, 'StartTimeGMT': '2026-12-01 10:00:00.0000001', 'EndTimeGMT': None}
+    active = AsyncMock(return_value=[timer])
+    monkeypatch.setattr(auxiliary, 'active_timers', active)
+    monkeypatch.setattr(auxiliary, 'native_contract', AsyncMock(return_value=(
+        {'type': 'object', 'properties': {'container': {'type': 'object', 'properties': {
+            'name': {'type': 'string'}, 'instanceId': {'type': 'string'},
+        }}, 'timerId': {'type': 'string'}, 'comments': {'type': 'string'}}}, {},
+    )))
+    task = {'StartTimerTaskDtlId': start_id, 'StartTimerId': process_id, 'TaskItemId': task_id,
+            'TaskItemName': 'Inspect', 'TaskListId': '7'*16, 'IsFrozen': False,
+            'ESigRequirementId': None, 'TrainingReqGroupId': None}
+    definition = {'ProcessTimerId': process_id, 'TimerType': 1, 'ChangeCount': 2,
+                  'MinId': '8'*16, 'MinAction': 2, 'MinSignature': None}
+
+    async def sql(query):
+        if 'FROM StartTimerTaskDtl' in query:
+            return [dict(task)]
+        if 'FROM ProcessTimer t ' in query:
+            return [dict(definition)]
+        return [{'TimerId': OTHER}]
+
+    monkeypatch.setattr(production, 'query_rows', sql)
+    prepare = lambda **args: run(auxiliary.prepare_container_auxiliary_action('stop_timer', 'C', timer_instance_id=OTHER, **args))
+    assert prepare()['executable'] is False
+    assert prepare(task_instance_id=ID)['executable'] is False
+    plan = prepare(task_instance_id=task_id)
+    assert plan.get('state') == 'ready', plan
+    assert plan['service'] == 'StopTimer' and plan['request']['timerId'] == OTHER
+    assert 'task' not in plan['request']
+    assert plan['timer_context']['origin'] == 'task' and plan['timer_context']['task_id'] == task_id
+    active.assert_awaited_with(ID, 2, OTHER)
+    task['ESigRequirementId'] = ID
+    assert '电子签名' in prepare(task_instance_id=task_id)['error']
+    task['ESigRequirementId'] = None
+    definition['MinSignature'] = ID
+    assert '计时阈值的签名' in prepare(task_instance_id=task_id)['error']
+    active.return_value = [timer, {**timer, 'TimerId': '9'*16}]
+    pause = run(auxiliary.prepare_container_auxiliary_action(
+        'pause_task_timer', 'C', timer_instance_id=OTHER, task_instance_id=task_id, pause_reason='Break'))
+    assert pause['executable'] is False and '多个运行计时器' in pause['error']
+
+
+def test_timer_history_keeps_native_100_nanosecond_resolution():
+    from tools.container_auxiliary import gmt_timestamp
+
+    assert gmt_timestamp('2026-12-01 10:00:00.0000001') == gmt_timestamp('2026-12-01T18:00:00.0000001+08:00')
+    assert gmt_timestamp('2026-12-01 10:00:00.0000002') - gmt_timestamp('2026-12-01T10:00:00.0000001Z') == 1
