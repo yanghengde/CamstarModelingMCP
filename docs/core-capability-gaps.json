@@ -2,7 +2,7 @@
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
   "reviewed_registry_tool_count": 395,
-  "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G15", "G16", "G18", "G20", "G22"],
+  "recently_reviewed_gap_ids": ["G04", "G05", "G09", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
       "title": "工艺与作业指导",
@@ -284,8 +284,8 @@
       ],
       "status": "partial",
       "priority": "P1",
-      "current": "第4部分于2026-11-09完成六笔隔离原生验收：子容器部分/全量、父子树全量级联、最后子容器及生产数量选项、跟踪载具部分/全量与共享状态脱离。完整原生历史及所有原对象效果核实结案；基础单/双单位入口保留。",
-      "missing": "真实Batch7939被MES原生ChangeQty禁止；复杂层级/载具限8个完整相关容器、同产品/主单位/步骤和单单位，父容器部分分摊及无跟踪身份载具未开放。关闭保留历史父ID；不伪造逐叶历史或直接改表。",
+      "current": "既有子容器部分/全量、父子树全量级联、最后子容器和跟踪载具脱离已完成六笔限定现场验收。新增无载具层级的双单位叶容器部分扣量与逐层原生历史、双数量回读核验。",
+      "missing": "当前无双单位活动子容器样本，新增范围待现场验收。真实Batch7939受原生禁止，完整范围仍限8个同产品、同单位、同工艺步骤的相关容器。父容器部分分摊、双单位载具/全量及双单位生产量调整仍待核实。",
       "contracts": [
         "Shopfloor/ChangeQty",
         "Shopfloor/PartScrap"
@@ -298,7 +298,7 @@
         "core/carrier_factory_wcf.py",
         "scripts/quantity_loss_acceptance.py"
       ],
-      "next_step": "限定范围使用专用准备、单次执行、历史及当前效果核实；Batch保持明确原生拒绝，详见docs/quantity-loss-complex.md。"
+      "next_step": "使用隔离双单位层级验收单次ChangeQty、祖先双数量明细和各容器回读。Batch保持原生限制，详见docs/quantity-loss-complex.md。"
     },
     {
       "id": "G10",

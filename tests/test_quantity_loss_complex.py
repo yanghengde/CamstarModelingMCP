@@ -217,3 +217,103 @@ def test_related_claims_block_same_parent_even_with_different_targets():
         'resource_reads':[],'resource_writes':['runtime:container:id:'+cid for cid in related]}
     assert p.conflicts(plan(A,[A,P]),plan(B,[B,P]))
     assert not p.conflicts(plan(A,[A,P]),plan(B,[B]))
+
+
+def dual_scope():
+    result=scope()
+    for cid, qty in ((P,'16'),(A,'10'),(B,'6')):
+        result['containers'][cid].update(Qty2=qty,UOM2Id=W)
+    return result
+
+
+def test_dual_leaf_projection_requires_exact_second_balance_and_equal_units():
+    view=dual_scope()
+    x.validate_scope(view,secondary=True)
+    effects,_,_=x.projection(view,args(secondary_loss_quantity='3.5'))
+    assert (effects[A]['remaining2'],effects[P]['remaining2'],effects[B]['remaining2'])==('6.5','12.5','6')
+    assert effects[P]['loss2']==effects[A]['loss2']=='3.5'
+    for extra in ({'record_all_quantity':True,'loss_quantity':None},{'adjust_throughput':True},
+                  {'secondary_loss_quantity':'10'}):
+        with pytest.raises(ValueError):
+            x.projection(view,args(**({'secondary_loss_quantity':'3.5'}|extra)))
+    with pytest.raises(ValueError,match='叶容器'):
+        x.projection({**view,'target_id':P},args(secondary_loss_quantity='3.5'))
+    with pytest.raises(ValueError,match='不含载具'):
+        x.validate_scope({**view,'carriers':{U:{}}},secondary=True)
+    view['containers'][B]['Qty2']='5'
+    with pytest.raises(ValueError,match='父数量 Qty2'):
+        x.validate_scope(view,secondary=True)
+    view['containers'][B].update(Qty2='6',UOM2Id=S)
+    with pytest.raises(ValueError,match='第二单位'):
+        x.validate_scope(view,secondary=True)
+
+
+def test_dual_native_evidence_requires_correct_signs_units_and_live_balance(monkeypatch):
+    snap,attempt,root,evidence=native_history_case()
+    view=dual_scope()
+    snap['before'].update(scope=view,container=view['containers'][A])
+    snap['arguments']['secondary_loss_quantity']='3.5'
+    effects,_,_=x.projection(view,snap['arguments'])
+    snap['expected_scope']=effects
+    root.update(Qty2='10',ToQty2='6.5')
+    evidence['summaries'][0]['Qty2']='-3.5'
+    evidence['details'][0].update(Qty2='-3.5',UOM2Id=W)
+    evidence['details'][1].update(Qty2='3.5',UOM2Id=W)
+    assert all(x.compare(snap,attempt,root,evidence).values())
+    evidence['details'][0]['Qty2']='3.5'
+    assert not x.compare(snap,attempt,root,evidence)['exact_target_and_ancestor_history']
+    current=copy.deepcopy(view['containers'])
+    for cid in current:
+        current[cid].update(Qty=effects[cid]['remaining'],Qty2=effects[cid]['remaining2'],
+                            ChangeCount=3 if cid in (A,P) else 2)
+    monkeypatch.setattr(base,'record',AsyncMock(side_effect=lambda cid:copy.deepcopy(current[cid])))
+    matches,_=run(x.current_evidence(snap))
+    assert all(matches.values())
+    current[P]['Qty2']='13.5'
+    matches,_=run(x.current_evidence(snap))
+    assert not matches['secondary_quantity:'+P]
+
+
+def test_prepare_dual_loss_is_single_native_detail_and_transport_rejects_tampering(monkeypatch,tmp_path):
+    view=dual_scope()
+    monkeypatch.setattr(p,'PLAN_DB',tmp_path/'quality.sqlite')
+    monkeypatch.setattr(x,'scope_view',AsyncMock(return_value=view))
+    status={'Spec':{'InstanceId':S},'Step':{'InstanceId':W},'Operation':{'InstanceId':B}}
+    monkeypatch.setattr(x.q,'container_identity',AsyncMock(return_value=({'name':'A','instanceId':A},status)))
+    monkeypatch.setattr(x.execution,'status_snapshot',lambda row:row)
+    from tools import production_reporting
+    monkeypatch.setattr(production_reporting,'ensure_no_unresolved_throughput',lambda _:None)
+    monkeypatch.setattr(production_reporting,'ensure_no_unresolved_collection',lambda _:None)
+
+    class Dependencies:
+        def __init__(self,**_):
+            self.states={}
+
+        async def asset(self,entity,ref):
+            values={'Specs':{'Operation':{'InstanceId':B}},'Operations':{'InstanceID':B,'LossReasons':{'InstanceId':P}},
+                    'LossReasons':{'InstanceID':S,'Name':'LOSS'},
+                    'LossReasonGroups':{'ResolvedEntries':[{'InstanceId':S,'Name':'LOSS'}]},
+                    'UOMs':{'InstanceID':ref.get('InstanceID'),'Name':'Unit'}}
+            return values[entity]
+
+        async def stable(self):
+            pass
+
+    monkeypatch.setattr(base,'Dependencies',Dependencies)
+    preview=AsyncMock(return_value={})
+    monkeypatch.setattr(base,'preview',preview)
+    plan=decode(x.prepare_related_container_quantity_loss(
+        'A','LOSS',False,False,False,True,loss_quantity='2',secondary_loss_quantity='3.5'))
+    assert plan.get('state')=='ready',plan
+    with p.db_connect() as db:
+        payload,=db.execute('SELECT payload FROM plans WHERE id=?',(plan['plan_id'],)).fetchone()
+    snapshot=json.loads(payload)
+    body=snapshot['body']
+    assert len(body['serviceDetails'])==1 and body['serviceDetails'][0]['qty2']==3.5
+    assert body['generateRollups'] and not body['serviceDetails'][0]['recordAllQty']
+    assert snapshot['expected_scope'][P]['remaining2']=='12.5'
+    x.validate_transport(snapshot)
+    changed=copy.deepcopy(snapshot)
+    changed['body']['serviceDetails'][0]['qty2']=3
+    with pytest.raises(ValueError,match='不可变计划'):
+        x.validate_transport(changed)

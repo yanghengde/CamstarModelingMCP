@@ -73,8 +73,17 @@ async def scope_view(target):
     return {'root_id':root['ContainerId'],'target_id':target,'containers':records,'children':adjacency,'carriers':carriers}
 
 
-def validate_scope(view):
+def scope_quantity(value, label):
+    qty = i.numeric(str(value), label)
+    if qty < 0 or qty > Decimal('1e12') or Decimal(str(float(qty))) != qty:
+        raise ValueError(label+'须非负、<=1e12且可无损表示。')
+    return qty
+
+
+def validate_scope(view, *, secondary=False):
     target=view['containers'][view['target_id']]
+    if secondary and (view['carriers'] or not q.valid_id(target['UOM2Id'])):
+        raise ValueError('双单位层级损失要求明确第二单位，且范围不含载具。')
     for carrier_id,carrier in view['carriers'].items():
         link=carrier.get('tracking_identity') or {}
         if link.get('ResourceId')!=carrier_id or link.get('isCarrier')!='true' or link.get('isAssociatedCarrierId')!=carrier_id or link.get('isTrackingContainerId') not in view['containers']:
@@ -84,7 +93,11 @@ def validate_scope(view):
     for row in view['containers'].values():
         if row['CDOTypeId']!=1040: raise ValueError('当前层级含Batch或未验收子类型；禁止混用基础Container事务。')
         if row['Status']!=1 or row['CurrentHoldCount'] or row['InRework'] or row['SamplingLotId']: raise ValueError('范围内全部容器须Active、无冻结/返工/抽样批。')
-        if row['UOM2Id'] or row['Qty2'] not in (None,'') and i.numeric(str(row['Qty2']),'第二数量')!=0: raise ValueError('复杂层级/载具入口本轮限单单位；双单位独立基础容器使用原已验收入口。')
+        if secondary:
+            if row['UOM2Id'] != target['UOM2Id']:
+                raise ValueError('完整层级须使用同一第二单位。')
+        elif row['UOM2Id'] or row['Qty2'] not in (None,'') and i.numeric(str(row['Qty2']),'第二数量')!=0:
+            raise ValueError('双单位层级须明确第二损失量，载具仍限单单位。')
         # Native carrier tracking roots have no product/UOM. They are structural
         # ancestors, proven by both resource->tracking and tracking->resource IDs;
         # they cannot be the loss target or justify mixed real product members.
@@ -94,21 +107,34 @@ def validate_scope(view):
         if structural:
             if row['ProductId'] not in ('',target['ProductId']) or row['UOMId'] not in ('',target['UOMId']): raise ValueError('载具跟踪根存在不同产品/单位。')
         elif not q.valid_id(row['UOMId']) or not q.valid_id(row['ProductId']): raise ValueError('范围内产品/单位身份不完整。')
-        quantity=i.numeric(str(row['Qty']),'范围内数量')
-        if quantity<0 or quantity>Decimal('1e12') or Decimal(str(float(quantity)))!=quantity: raise ValueError('范围内数量须非负、<=1e12且可无损表示，不能只校验叶容器。')
         child_ids=view['children'][row['ContainerId']]
-        if child_ids:
-            with localcontext() as ctx:
-                ctx.prec=640
-                total=sum((i.numeric(str(view['containers'][c]['Qty']),'子容器数量') for c in child_ids),Decimal(0))
-            if total!=i.numeric(str(row['Qty']),'父容器数量'): raise ValueError('父数量不等于同单位完整子数量之和，拒绝猜测自有量或计数层级。')
+        for field in (('Qty', 'Qty2') if secondary else ('Qty',)):
+            quantity=scope_quantity(row[field], '范围内'+field)
+            if child_ids:
+                with localcontext() as ctx:
+                    ctx.prec=640
+                    total=sum((i.numeric(str(view['containers'][c][field]),'子容器数量') for c in child_ids),Decimal(0))
+                if total!=quantity:
+                    raise ValueError('父数量 '+field+' 不等于同单位完整子数量之和。')
     if i.numeric(str(target['Qty']),'目标数量')<=0: raise ValueError('目标当前数量须为正。')
+
+
+def secondary_quantity_options(view, args):
+    requested = args.get('secondary_loss_quantity')
+    if requested is None:
+        return None
+    if (args['record_all_quantity'] or args['adjust_throughput']
+            or view['children'][view['target_id']] or view['carriers']):
+        raise ValueError('双单位层级限叶容器明确部分扣减，且不同时调整生产数量。')
+    target = view['containers'][view['target_id']]
+    return base.quantity_options(dict(args, loss_quantity=requested), {'Qty': target['Qty2']})
 
 
 def projection(view,args,legacy=False,semantics=3):
     if legacy: semantics=1
     target=view['target_id']; rows=view['containers']; target_row=rows[target]
     amount,remaining,number=base.quantity_options(args,target_row)
+    secondary=secondary_quantity_options(view,args)
     if view['children'][target] and not args['record_all_quantity']: raise ValueError('多层父容器仅支持明确整棵目标子树全量损失；部分损失须明确选择实际叶容器。')
     affected=set(); queue=[target]
     while queue:
@@ -134,6 +160,14 @@ def projection(view,args,legacy=False,semantics=3):
         expected[cid]={'remaining':str(after),'loss':str(losses.get(cid,Decimal(0))), 'status':2 if closed else 1,
             'parent_id':'' if detached else row['ParentContainerId'],'carrier_id':'' if carrier_detached else row['CarrierId'],
             'closed':closed,'disassociated':detached,'carrier_detached':carrier_detached,'direct_loss':cid==target if semantics>=3 else cid in affected and not view['children'][cid]}
+        if secondary:
+            loss2 = secondary[0] if cid in losses else Decimal(0)
+            with localcontext() as ctx:
+                ctx.prec=640
+                remaining2 = i.numeric(str(row['Qty2']),'原第二数量') - loss2
+            if remaining2 < 0 or Decimal(str(float(remaining2))) != remaining2:
+                raise ValueError('预计第二数量余额为负数或不能无损表示。')
+            expected[cid].update(loss2=str(loss2),remaining2=str(remaining2))
     for cid,item in expected.items(): item['child_count']=sum(x['parent_id']==cid and (semantics==1 or x['status']==1) for x in expected.values())
     return expected,amount,number
 
@@ -143,7 +177,9 @@ async def build(args,marker):
         if type(args.get(field)) is not bool: raise ValueError(field+'必须明确布尔值。')
     if args['generate_rollups'] is not True: raise ValueError('复杂入口须明确generate_rollups=true，保留完整层级数量历史。')
     ref,status=await q.container_identity(args['container_name'],args.get('container_instance_id'))
-    view=await scope_view(ref['instanceId']);validate_scope(view)
+    view=await scope_view(ref['instanceId'])
+    dual=args.get('secondary_loss_quantity') is not None
+    validate_scope(view,secondary=dual)
     if view['carriers'] and not CARRIER_LOSS_EXECUTION_VERIFIED:
         raise ValueError('载具损失执行门禁已关闭；仅可读取范围，不绕过门禁提交。')
     if not any(row['ParentContainerId'] or row['ChildCount'] or row['CarrierId'] for row in view['containers'].values()):
@@ -163,9 +199,12 @@ async def build(args,marker):
     reason=await dep.asset('LossReasons',{'Name':q.text(args['loss_reason_name'])});group=await dep.asset('LossReasonGroups',op.get('LossReasons'))
     if sum(q.identifier(v)==reason['InstanceID'] and v.get('Name')==reason['Name'] for v in group['ResolvedEntries'])!=1: raise ValueError('LossReason不在当前操作完整原因组中。')
     unit=await dep.asset('UOMs',{'InstanceID':target['UOMId']});reason_ref={'name':reason['Name'],'instanceId':reason['InstanceID']}
+    secondary=secondary_quantity_options(view,args)
+    secondary_unit=await dep.asset('UOMs',{'InstanceID':target['UOM2Id']}) if dual else None
     detail={'@odata.type':'#shopfloor.LossDetails','changeQtyType':2,'recordAllQty':args['record_all_quantity'],
             'adjustThruput':args['adjust_throughput'],'reasonCode':reason_ref}
     if not args['record_all_quantity']: detail['qty']=number
+    if secondary: detail['qty2']=secondary[2]
     body={'container':ref,'closeWhenZero':args['close_when_zero'],'disassociateWhenClosed':args['disassociate_when_closed'],
           'generateRollups':True,'recordAllQtySummaryOnly':False,'rollupReason':reason_ref,'serviceDetails':[detail],
           'comments':marker+(' '+i.inspection_comment(args.get('comments','')) if args.get('comments') else '')}
@@ -178,6 +217,10 @@ async def build(args,marker):
     preview.update(expected_scope_effects=expected,loss_quantity=str(amount),projected_remaining_quantity=expected[ref['instanceId']]['remaining'],
                    projected_close=expected[ref['instanceId']]['closed'],unit={'name':unit['Name'],'instanceId':unit['InstanceID']},
                    note='完整层级/载具范围单次ChangeQty；归零会清除共享CurrentStatus的载具绑定，所有受影响对象逐项投影，不执行EmptyCarrier。须历史和全部原ID回读核实。')
+    if dual:
+        preview.update(secondary_loss_quantity=str(secondary[0]),
+                       projected_remaining_secondary_quantity=str(secondary[1]),
+                       secondary_unit={'name':secondary_unit['Name'],'instanceId':secondary_unit['InstanceID']})
     return {'kind':'quantity_loss','complex_version':3,'action':'loss','service':'ChangeQty','name':ref['name'],'target_id':ref['instanceId'],
         'scope_key':'quantity-loss:'+ref['instanceId'],'reason':reason_ref,'expected_loss_quantity':str(amount),
         'before':{'container':target,'container_status':execution.status_snapshot(status),'scope':view},'dependencies':list(dep.states.values()),
@@ -189,10 +232,12 @@ async def build(args,marker):
 def validate_transport(snap):
     if snap.get('complex_version') not in (1,2,3) or snap['kind']!='quantity_loss' or snap['service']!='ChangeQty': raise ValueError('复杂数量计划版本/服务不符。')
     args=snap['arguments'];body=snap['body'];expected,amount,number=projection(snap['before']['scope'],args,semantics=snap['complex_version'])
-    validate_scope(snap['before']['scope'])
+    secondary=secondary_quantity_options(snap['before']['scope'],args)
+    validate_scope(snap['before']['scope'],secondary=secondary is not None)
     if expected!=snap['expected_scope'] or str(amount)!=snap['expected_loss_quantity']: raise ValueError('完整范围投影与原计划不符。')
     detail={'@odata.type':'#shopfloor.LossDetails','changeQtyType':2,'recordAllQty':args['record_all_quantity'],'adjustThruput':args['adjust_throughput'],'reasonCode':snap['reason']}
     if not args['record_all_quantity']: detail['qty']=number
+    if secondary: detail['qty2']=secondary[2]
     comment=i.inspection_comment(args.get('comments','')); wanted={'container':{'name':snap['name'],'instanceId':snap['target_id']},
         'closeWhenZero':args['close_when_zero'],'disassociateWhenClosed':args['disassociate_when_closed'],'generateRollups':True,
         'recordAllQtySummaryOnly':False,'rollupReason':snap['reason'],'serviceDetails':[detail],'comments':snap['marker']+(' '+comment if comment else '')}
@@ -202,19 +247,28 @@ def validate_transport(snap):
 
 @mcp.tool
 async def get_quantity_loss_scope(container_name:str,container_instance_id:str|None=None)->str:
-    """只读核查真实容器类型、完整父子层级及载具成员。最多8个相关容器；Batch7939原生ChangeQty禁止，返回明确阻塞。不创建计划、不扣量。"""
+    """只读核查真实容器类型、完整父子层级、单位及载具成员。最多8个相关容器，真实Batch7939受原生限制。"""
     try:
-        ref,_=await q.container_identity(container_name,container_instance_id);view=await scope_view(ref['instanceId']);validate_scope(view)
-        return q.encode({'complete':True,'scope':view,'native_batch_changeqty_allowed':False,'carrier_execution_enabled':CARRIER_LOSS_EXECUTION_VERIFIED,'executable':False,'note':'仅范围核查；操作须明确数量和关闭/解关联等选项并准备计划。完整范围仅当前活动层级，历史关闭子容器保留父ID但不属于活动成员。'})
+        ref,_=await q.container_identity(container_name,container_instance_id);view=await scope_view(ref['instanceId'])
+        target=view['containers'][ref['instanceId']]
+        dual=bool(target['UOM2Id'])
+        validate_scope(view,secondary=dual)
+        result={'complete':True,'scope':view,'native_batch_changeqty_allowed':False,'carrier_execution_enabled':CARRIER_LOSS_EXECUTION_VERIFIED,'executable':False,'note':'仅范围核查；操作须明确数量和关闭/解关联等选项并准备计划。完整范围仅当前活动层级，历史关闭子容器保留父ID但不属于活动成员。'}
+        if dual:
+            result['dual_quantity_leaf_candidate']=bool(target['ParentContainerId'] and not target['ChildCount'] and i.numeric(str(target['Qty2']),'第二数量')>0)
+        return q.encode(result)
     except (ValueError,TypeError,KeyError,AttributeError) as exc:return q.encode({'complete':False,'executable':False,'error':str(exc)})
 
 
 @mcp.tool
 async def prepare_related_container_quantity_loss(container_name:str,loss_reason_name:str,close_when_zero:bool,adjust_throughput:bool,
         disassociate_when_closed:bool,generate_rollups:bool,loss_quantity:str|None=None,record_all_quantity:bool=False,
-        container_instance_id:str|None=None,comments:str='')->str:
-    """准备同产品/主单位/步骤的父子或跟踪载具实物容器LossDetails计划，最多8个完整相关容器，单次ChangeQty。叶容器可明确部分损失，父容器仅明确整棵目标子树全量；须明确归零关闭、关闭解关联、生产数量调整，并generate_rollups=true保留逐层历史。归零会清除共享CurrentStatus的载具绑定，完整投影全部影响，不调用EmptyCarrier。限基础Container及单单位，无冻结/返工/抽样批；真实Batch被原生禁止，不转换对象或循环扣量。execute_quality_transaction执行，reconcile_quality_execution与review_quality_transaction(resolve_history)核实结案；unknown不重放。"""
-    return await p.prepare('quantity_loss',dict(complex_scope=True,**locals()))
+        container_instance_id:str|None=None,comments:str='',secondary_loss_quantity:str|None=None)->str:
+    """准备最多8个相关基础容器的单次ChangeQty计划，要求同产品、单位和步骤。普通父容器限整棵目标子树全量。显式secondary_loss_quantity仅用于无载具层级的叶容器双单位部分扣量，两种余额都须为正，且关闭生产数量调整。真实Batch受MES原生限制。确认后执行，按原生历史与全部原ID核对。"""
+    args=dict(complex_scope=True,**locals())
+    if secondary_loss_quantity is None:
+        args.pop('secondary_loss_quantity')
+    return await p.prepare('quantity_loss',args)
 
 
 async def current_evidence(snap,txn_id=None):
@@ -226,6 +280,9 @@ async def current_evidence(snap,txn_id=None):
             and (row['ParentContainerId'] or '')==(expect['parent_id'] or '') and (row['CarrierId'] or '')==(expect['carrier_id'] or '')
             and row['ChildCount']==expect['child_count'] and row['CurrentHoldCount']==0 and row['InRework'] is False
             and (row['ChangeCount']>before['ChangeCount'] if i.numeric(expect['loss'],'损失')>0 else row['ChangeCount']>=before['ChangeCount']))
+        if 'remaining2' in expect:
+            checks['secondary_quantity:'+cid]=bool(row and row['Qty2'] not in (None,'')
+                and i.numeric(str(row['Qty2']),'当前第二余额')==i.numeric(expect['remaining2'],'预计第二余额'))
         if txn_id is not None and i.numeric(expect['loss'],'损失')>0:
             tokens=await q.sql_rows('SELECT ContainerId,LastRevTxnId,CurrentThruputQty,ThruputAdjustmentQty FROM Container WHERE ContainerId='+q.literal(cid),1)
             token=tokens[0] if len(tokens)==1 else {}
@@ -258,6 +315,8 @@ async def inspect_snapshot(snap):
 def compare(snap,attempt,root,evidence):
     from tools import quality_disposition_history as h
     target=snap['before']['container'];rootid=root['HistoryMainlineId'];expected=projection(snap['before']['scope'],snap['arguments'])[0];reason=snap['reason']['instanceId']
+    target_effect=expected[snap['target_id']]
+    dual='remaining2' in target_effect
     checks={'attempt_time_window':h.attempt_time_matches(attempt,root),
         'root_identity':root['ContainerId']==snap['target_id'] and root['HistoryId']==snap['before']['scope']['root_id'] and root['ContainerName']==snap['name']
             and root['IntegrationTxnId']==rootid and root['TxnTypeName']=='ChangeQty' and i.wire_int(root['TxnType'],'事务类型')==4000
@@ -266,14 +325,18 @@ def compare(snap,attempt,root,evidence):
         'root_context':root['ProductId']==target['ProductId'] and root['SpecId']==target['SpecId'] and root['WorkflowStepId']==target['WorkflowStepId']
             and root['OperationId']==q.identifier(snap['before']['container_status']['Operation'])
             and i.wire_int(root['ContainerChangeCount'],'原容器版本')==target['ChangeCount']
-            and not i.wire_bool(root['InRework'],'返工标志') and h.quantity(root['Qty2'],nullable_zero=True)==h.quantity(root['ToQty2'],nullable_zero=True)==0}
+            and not i.wire_bool(root['InRework'],'返工标志')}
+    checks['root_secondary_quantity'] = (
+        h.quantity(root['Qty2'],nullable_zero=not dual)==h.quantity(target['Qty2'],nullable_zero=not dual)
+        and h.quantity(root['ToQty2'],nullable_zero=not dual)==h.quantity(target_effect.get('remaining2','0')))
     scope_ids=set(expected);seen=set();details_ok=True;direct=set();rollups=set()
     for detail in evidence['details']:
         cid=detail['ContainerId']; key=(cid,i.wire_bool(detail['IsRollup'],'汇总标志'))
         if cid not in scope_ids or key in seen: details_ok=False;continue
         seen.add(key);before=snap['before']['scope']['containers'][cid];effect=expected[cid];rollup=key[1]
         if not rollup: direct.add(cid)
-        details_ok=details_ok and detail['ReasonCodeId']==reason and detail['UOMId']==before['UOMId'] and not detail['UOM2Id']
+        details_ok=details_ok and detail['ReasonCodeId']==reason and detail['UOMId']==before['UOMId']
+        details_ok=details_ok and (detail['UOM2Id'] or None)==(before['UOM2Id'] or None)
         if rollup:
             rollups.add(cid)
             details_ok=details_ok and i.wire_int(detail['CDOTypeId'],'汇总明细类型')==5020 and detail['ChangeQtyType'] in ('',None) and str(detail['QtyMultiplier'])=='1'
@@ -283,7 +346,8 @@ def compare(snap,attempt,root,evidence):
             details_ok=details_ok and i.wire_int(detail['CDOTypeId'],'明细类型')==6932 and i.wire_int(detail['ChangeQtyType'],'损失类型')==2 and str(detail['QtyMultiplier'])=='-1'
             details_ok=details_ok and h.quantity(detail['Qty'])==h.quantity(effect['loss']) and detail['IntegrationTxnId']==rootid
             details_ok=details_ok and i.wire_bool(detail['CountsAgainstProduction'],'计入生产') is True and detail['ChargeToStepId']==before['WorkflowStepId']
-        details_ok=details_ok and h.quantity(detail['Qty2'],nullable_zero=True)==0
+        loss2=h.quantity(effect.get('loss2','0'))
+        details_ok=details_ok and h.quantity(detail['Qty2'],nullable_zero=not dual)==(-loss2 if rollup else loss2)
         details_ok=details_ok and i.wire_bool(detail['AdjustThruput'],'调整生产数量')==(False if rollup else snap['arguments']['adjust_throughput'])
         details_ok=details_ok and i.wire_bool(detail['RecordAllQty'],'全量')==(False if rollup else snap['arguments']['record_all_quantity'])
         details_ok=details_ok and i.wire_bool(detail['CloseWhenZero'],'归零关闭')==(False if rollup else snap['arguments']['close_when_zero'])
@@ -299,5 +363,5 @@ def compare(snap,attempt,root,evidence):
     checks['root_summary_quantity']=len(evidence['summaries'])==1 and h.quantity(evidence['summaries'][0]['Qty'])==-h.quantity(snap['expected_loss_quantity'])
     if len(evidence['summaries'])==1:
         s=evidence['summaries'][0]
-        checks['summary_type_and_options']=i.wire_int(s['CDOTypeId'],'汇总类型')==5080 and h.quantity(s['Qty2'],nullable_zero=True)==0 and i.wire_bool(s['CloseWhenZero'],'归零关闭')==snap['arguments']['close_when_zero'] and not i.wire_bool(s['ThruputSummary'],'吞吐汇总')
+        checks['summary_type_and_options']=i.wire_int(s['CDOTypeId'],'汇总类型')==5080 and h.quantity(s['Qty2'],nullable_zero=not dual)==-h.quantity(target_effect.get('loss2','0')) and i.wire_bool(s['CloseWhenZero'],'归零关闭')==snap['arguments']['close_when_zero'] and not i.wire_bool(s['ThruputSummary'],'吞吐汇总')
     return checks
