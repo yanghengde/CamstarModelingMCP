@@ -34,6 +34,79 @@ def test_catalog_registration_and_routing():
         assert policy.always_confirm == (policy.effect != 'read')
     selected = select_tools(tools, [{'role': 'user', 'content': '修改产品族配置'}])
     assert 'update_catalog_item' in {item['function']['name'] for item in selected}
+    for entity in catalog.business.SERVICES:
+        selected = select_tools(tools, [{'role': 'user', 'content': f'维护 {entity}'}])
+        assert 'update_catalog_item' in {item['function']['name'] for item in selected}
+
+
+def test_business_rule_definition_resolves_handler_and_reads_expanded_data(monkeypatch):
+    ref = {'type': 'object', 'properties': {'name': {'type': 'string'}, 'instanceId': {'type': 'string'}}}
+    data = {'type': 'object', 'required': ['scope', 'contextType'], 'properties': {
+        'scope': {'type': 'integer'}, 'contextType': {'type': 'integer'},
+        'handlers': {'type': 'array', 'items': ref},
+    }}
+    schema = {'type': 'object', 'properties': {'data': {'$ref': '#/components/schemas/RuleData'}}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    path = f'/api/BusinessRules/{ID}'
+    handler_id = '00000000000000bc'
+    target = {'InstanceID': ID, 'Name': 'Rule'}
+    handler = {'InstanceID': handler_id, 'Name': 'Check'}
+    stored = {**target, 'Data': {'Scope': 1, 'ContextType': 2, 'Handlers': [handler], 'Parameters': []}}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(
+        return_value=('PUT', '/api/BusinessRules/{key}', op, {'RuleData': data})))
+    writes = AsyncMock(return_value='✅ PUT succeeded (HTTP 204, empty body).')
+    reads = AsyncMock(side_effect=lambda method, route, **kw: json.dumps(
+        {'value': [handler]} if route == '/api/BusinessRuleHandlers' else
+        handler if route == f'/api/BusinessRuleHandlers/{handler_id}' else
+        stored if (kw.get('params') or {}).get('$expand') else target))
+    monkeypatch.setattr(catalog, 'request', writes)
+    monkeypatch.setattr(process_context, 'request', reads)
+    result = run(catalog.update_catalog_item('BusinessRules', ID, 'Rule', {
+        'Data': {'Scope': 1, 'ContextType': 2, 'Handlers': [{'Name': 'Check'}]},
+    }))
+    assert writes.await_args.args == ('PUT', path)
+    assert writes.await_args.kwargs['body']['data']['handlers'] == [{'name': 'Check', 'instanceId': handler_id}]
+    assert result['submission_state'] == 'acknowledged' and result['field_checks'] == {'Data': True}
+    assert reads.await_args.kwargs['params']['$expand'] == 'Data($expand=Parameters)'
+
+
+def test_business_workflow_uses_its_own_typed_steps():
+    ref = lambda name: {'$ref': f'#/components/schemas/{name}'}
+    schema = {'type': 'object', 'properties': {'steps': {'type': 'array', 'items': ref('StepChanges')}}}
+    schemas = {
+        'StepChanges': {'type': 'object', 'required': ['name'], 'properties': {'name': {'type': 'string'}}},
+        'BaseObjectRef': {'type': 'object', 'properties': {'instanceId': {'type': 'string'}}},
+        'RevisionedObjectRef': {'type': 'object', 'properties': {
+            'name': {'type': 'string'}, 'revision': {'type': 'string'},
+        }},
+    }
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    contract = ('POST', '/api/BusinessProcessWorkflows', op, schemas)
+    fields = {'Steps': [{
+        '@odata.type': '#modeling.BusinessProcessSpecStepChanges', 'Name': 'Approve',
+        'Spec': {'Name': 'Approval', 'Revision': 'A'},
+    }]}
+    payload = catalog._body('BusinessProcessWorkflows', fields, contract, require_fields=True)
+    assert payload['steps'][0]['spec'] == {'name': 'Approval', 'revision': 'A'}
+    fields['Steps'][0]['@odata.type'] = '#modeling.UnknownStepChanges'
+    with pytest.raises(ValueError, match='OData'):
+        catalog._body('BusinessProcessWorkflows', fields, contract, require_fields=True)
+
+
+def test_business_process_details_use_collection_identity_and_expansion(monkeypatch):
+    entity = 'BusinessProcessSpecs'
+    record = {'InstanceID': ID, 'Name': "Order's flow", 'Revision': 'A', 'BPSpecBizRuleTxnMap': []}
+    reads = AsyncMock(return_value=json.dumps({'value': [record]}))
+    monkeypatch.setattr(process_context, 'request', reads)
+    result = run(catalog.get_catalog_item(entity, name=record['Name'], revision='A', include_details=True))
+    assert result['complete'] and result['data'] == record
+    lookup, details = reads.await_args_list
+    assert lookup.args == details.args == ('GET', '/api/BusinessProcessSpecs')
+    assert lookup.kwargs['params']['$filter'] == "Name eq 'Order''s flow' and Revision eq 'A'"
+    assert details.kwargs['params']['$filter'] == f"InstanceID eq '{ID}'"
+    assert details.kwargs['params']['$expand'] == 'BPSpecBizRuleTxnMap'
+    reads.return_value = json.dumps({'value': [{**record, 'InstanceID': '00000000000000ff'}]})
+    assert run(catalog.get_catalog_item(entity, instance_id=ID))['submission_state'] == 'not_submitted'
 
 
 def test_standard_bom_list_and_native_contract(monkeypatch):

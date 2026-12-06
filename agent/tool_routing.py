@@ -5,13 +5,20 @@ import re
 from core.tool_catalog import TOOL_POLICIES
 from agent.prompts import MODELING_UPDATE_RULE, MOVEMENT_RULE, CONTAINER_LEVEL_RULE
 
+BUSINESS_MODELING_TERMS = (
+    r"业务流程|业务规则|计划规则|活动(?:工作流|流程|规格|规范)|规则处理器|(?:动作|操作)(?:规则|类别|定义)|切换规则"
+    r"|businessprocess(?:spec|workflow)s?|activity(?:spec|workflow)s?|businessrule(?:handler)?s?"
+    r"|\bactions\b|action(?:rule|categor(?:y|ie))s?|switchingrules?"
+)
+
 GROUP_TERMS = {
     "quality": r"事件.{0,30}(?:收到日期|报告日期|收件日期)|date_received|report_date|事件扩展资料|问题描述|召回编号|RMA编号|删除质量事件|检查表.{0,12}(?:挂接|响应|必填)|(?:挂接|绑定).{0,12}检查表|eventdata|updateeventdata|角色替代|角色授权|委托审批|日期委托|转委托|委托原因|delegation(?:task|reason)|delegate(?:date|task)|转派|受委托|决策码|审批|签批|电子签名|approval|(?:创建|新建|开启|重开|分派|提交).{0,20}事件|事件.{0,30}(?:简述|说明|资料|文字|创建|新建|开启|重开|分派|关闭|提交|草稿)|发现区域|updateevent|event (?:text|description|creation)|createevent|openqualityobject|changeowner|reassign|reopen|分流|triage|控制图|控制限|判异|移动极差|weco|xbar|i_mr|质量|全检|破坏性测试|destructive|损失|扣量|scrap|loss|changeqty|挂起|释放|不合格|缺陷|纠正|预防|处置|抽检|抽样|检验|批采样|采样状态|采样计数器|采样频率|采样计划|检验水平|接收数|拒收数|样本量|批量区间|冻结|解冻|隔离|报废|不良|返工|载具.{0,20}(?:数量|成员|范围|容器)|(?:数量|成员|范围|容器).{0,20}载具|carrier|quality|ncr|capa|spc|sampling|sampletest|inspection|sampledatapoint|aql|defect|rework|hold|release",
     "collection": r"采集|采样|测量|collection|datapoint",
     "material": (r"bom|物料|用料|耗料|投料|补投|退料|换料|退换料|component(?:remove|replace|distribute)|零件|产品族|产品升版|产品维护|产品.*(?:变更包|升版|变更记录版本)|productfamily|productfamilies|product(?:type)?maint|\bparts?\b|partfamily|partfamilies|partmaint|billtype|substitutionreason|文档集|文档.{0,6}主数据|documentsets?|documentmaint"
                  r"|配方|派工规则|维修(?:代码|工单|模型|阶段|控制)|故障(?:原因码|现象码)|培训(?:要求|计划|记录|组)|过程计时器|recipes?|dispatchrules?|job(?:orders?|models?|stages?|controls?|(?:repair|cause|symptom)codes?)|training(?:requirements?|plans?|records?|reqgroups?)|processtimer|电子作业指导|作业指导(?:建模|模板|程序|维护)|任务清单|工单作业程序|electronicprocedures?|(?:mfgorder)?tasklists?|mfgorderprocedures?"
                  r"|换型配置|保养(?:类别|原因|要求)|载具(?:组|族|状态|主数据)|工装|量具|称重|发运目的地|打印队列|标签定义|排程路线|ERP路线|工序清单|生产过程|检查表模板|响应集|(?:流程模型|活动|分流)模板|员工(?:组|主数据|资料|角色|登录)|维护员工|角色(?:权限|定义|成员|建模)|签名(?:要求|含义|角色组)|\bemployees?\b|现场设置|销售订单|客户主数据|供应商|订单类型|所有者|开工原因|释放原因|releasereasons?|委托原因|delegationreasoncodes?"
-                 r"|maintenance(?:classes|reasons)|(?:recurring)?datereqs|thruputreqs|setupaccesses|carrier(?:families|groups|statuscodes|statusreasons)|tool(?:plans|groups|families)|scales|scale(?:groups|families)|shipmentdestination|printqueues|printerlabeldefinitions|schedulingroutes|erproutes|billofprocesses|productionprocesses|checklisttemplates|responsesets|processmodeltemplates|activitytemplates|triagespecs|employeegroups|rolepermissions|esig(?:requirements|meanings|rolegroups)|shopfloorsettings|salesorders|vendors|ordertypes|startreasons"),
+                 r"|maintenance(?:classes|reasons)|(?:recurring)?datereqs|thruputreqs|setupaccesses|carrier(?:families|groups|statuscodes|statusreasons)|tool(?:plans|groups|families)|scales|scale(?:groups|families)|shipmentdestination|printqueues|printerlabeldefinitions|schedulingroutes|erproutes|billofprocesses|productionprocesses|checklisttemplates|responsesets|processmodeltemplates|activitytemplates|triagespecs|employeegroups|rolepermissions|esig(?:requirements|meanings|rolegroups)|shopfloorsettings|salesorders|vendors|ordertypes|startreasons"
+                 r"|" + BUSINESS_MODELING_TERMS),
     "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
     "spec": r"spec|\bsp[-_][a-z0-9]|allowreprocess|allowoverrides|allowreworkto|规格|工艺|工序|作业指导书|文档|文件下载|作业文件|document|sop",
@@ -85,6 +92,7 @@ ROUTING_SECTIONS = [
     (('material',), "换型和设备保养定义使用目录工具，entity 选 Setups、SetupAccesses、MaintenanceClasses、MaintenanceReasons、DateReqs、RecurringDateReqs 或 ThruputReqs。检查表配置用 checklist 或 checklist-Expanded，日期时间要有时区。设备激活、实际换型和完工沿用资源事务工具。"),
     (('material',), "载具、工装和称重设备主数据用目录工具。组成员按 CarrierGroups、ToolGroups 或 ScaleGroups 维护。载具状态码和原因用 CarrierStatusCodes、CarrierStatusReasons，工装计划用 ToolPlans，称重单位和工作范围用 Scales。实际载具流转和生产记录沿用现场事务工具。"),
     (('material',), "检查表模板、响应集、流程模型模板、活动模板和分流配置，使用目录工具的 ChecklistTemplates、ResponseSets、ProcessModelTemplates、ActivityTemplates 和 TriageSpecs。模板定义先用 get_catalog_contract 核对字段。实际事件分流、执行活动及审批继续由各质量事务处理。"),
+    (('material',), "业务流程、活动和规则主数据使用 list_catalog_items、get_catalog_item 和 get_catalog_contract。用实体对应的 BusinessProcessSpecs、BusinessProcessWorkflows、ActivitySpecs 或 ActivityWorkflows 处理业务流程及活动，用 BusinessRules、BusinessRuleHandlers、ScheduledBusinessRules、Actions、ActionRules、ActionCategories、SwitchingRules 维护定义。用 create_catalog_item、update_catalog_item、delete_catalog_item 提交配置，版本化实体用 revise_catalog_item 升版或设为 ROR。生产路线用 Workflows 的现有工具。计划规则的调度字段属于配置，执行和调度状态由 MES 管理。"),
     (('material',), "员工、员工组、角色、角色权限和电子签名定义，使用目录工具的 Employees、EmployeeGroups、Roles、RolePermissionses、ESigRequirements、ESigRoleGroups 和 ESigMeanings。修改成员和签名明细先核对原 ID、原配置及引用。MES 权限错误如实返回。实际审批和电子签名使用原业务事务。"),
     (('material',), "销售订单、客户、供应商、订单类型、所有者、发运目的地与组和打印配置使用现有目录工具。标签定义可用 revise_catalog_item 升版；维护模板路径或打印队列配置不调用现场发运、打印或补打事务。"),
     (('material',), "培训要求组和现场基础配置分别用 TrainingReqGroups、ShopFloorSettingses、StartReasons 和 ReleaseReasons。培训成员可明确引用固定版本或当前版本，现场默认路线按同一版本语义解析。释放原因列表继续用 list_production_reasons(kind=release)。实际开工、释放和培训记录仍使用原业务工具。"),
@@ -162,6 +170,8 @@ def select_tools(all_tools: list[dict], messages: list[dict]) -> list[dict]:
     approval_decision_submission = re.search(r"^(?:(?:请|帮我|提交|执行)\s*)*(?:批准|拒绝|签批)", current)
     throughput_submission = re.search(r'上报|报工|带吞吐移站|(?:记录|提交|写入|落账|核实|复核).*(?:工时|人时)|(?:工时|人时).*(?:填报|记录|提交|写入|落账|核实|复核)|整单收尾|整单完工|工单完工', current)
     wants_write = bool(WRITE_TERMS.search(current) or task_submission or collection_submission or inspection_submission or triage_submission or event_text_clear or event_draft_save or level_reset or approval_decision_submission or throughput_submission)
+    if re.search(BUSINESS_MODELING_TERMS, context) and re.search(r"维护|设为当前版本|\bset.{0,8}ror\b", current):
+        wants_write = True
     parameter_trend = bool(re.search(r'趋势|走势|折线|出图|画.{0,20}图|图形|图表', current)
                            and re.search(r'参数|测量|采集', context))
     if parameter_trend and not re.search(r'执行|写入|提交|登记|录入|上报|删除|修改|维护|绑定|创建|新增', current):

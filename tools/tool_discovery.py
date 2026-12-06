@@ -237,7 +237,7 @@ async def get_capabilities(group: str | None = None, tool_name: str | None = Non
         'get_uom': 'include_usage=true 时检查容器、工单、换算配置中的直接引用，分别返回计数及读取错误。',
         'preview_component_distribution': '模式2一源2–8个目标，默认只读核对各目标首次完整需求和来源余额。prepare_plan=true 生成原生分配计划，确认后一次提交并逐目标核对历史。扩展写入待现场验收。',
         'get_employee_training_records': '按明确员工和固定培训要求版本读取持久培训记录。TrainingRecordMaint 写入未接入。',
-        'list_catalog_items': '目录覆盖作业指导、换型保养、载具工装与称重、排程、质量模板、销售订单、客户、供应商、发运目的地和打印配置。员工、权限、签名及现场设置列表返回名称和实例 ID。',
+        'list_catalog_items': '目录覆盖业务流程、活动、业务规则、计划规则、动作与切换规则，也支持作业指导、设备、排程及质量等主数据。员工、权限、签名及现场设置列表返回名称和实例 ID。',
         'get_catalog_item': '用 include_details 展开作业指导、保养检查表及质量模板，也可查看现场默认配置。培训要求组可用 detail_fields 读取 Entries、Groups 和继承后的 ResolvedEntries。',
         'get_catalog_contract': '查看目录实体的现场字段、引用和可展开明细。支持查询维修工单 JobOrders、维修模型 JobModels、阶段、控制、原因码和现象码的契约。',
         'update_catalog_item': '按实际 ID 和名称维护目录。支持员工角色、员工组与签名角色组成员、权限及签名规则。按原集合核对增量目标，写入后返回 field_checks 和 collection_checks。',

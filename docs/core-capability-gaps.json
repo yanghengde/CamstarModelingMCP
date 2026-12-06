@@ -5,6 +5,13 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "业务流程与规则",
+      "groups": ["material", "workflow", "spec"],
+      "entities": ["BusinessProcessSpecs", "BusinessProcessWorkflows", "ActivitySpecs", "ActivityWorkflows", "BusinessRules", "BusinessRuleHandlers", "ScheduledBusinessRules", "Actions", "ActionRules", "ActionCategories", "SwitchingRules"],
+      "summary": "通过目录工具独立查询、创建、修改和删除 11 类定义，展开流程步骤、规则数据、动作和切换明细。业务流程、活动和切换规则中的版本化对象可升版或设为当前版本。",
+      "limitation": "现场已核对 Swagger 和只读列表。业务流程规格和工作流的原生维护需 MES 授权，配置写入待现场验收。规则运行和调度状态由 MES 管理。"
+    },
+    {
       "title": "工艺与作业指导",
       "groups": ["material", "spec", "mfgorder"],
       "entities": ["ElectronicProcedures", "TaskLists", "MfgOrderProcedures", "MfgOrderTaskLists"],
