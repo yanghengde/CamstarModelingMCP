@@ -36,6 +36,14 @@ PRODUCTION_REASON_TERMS = (
     r"|(?:退料|移除|替换|冻结|报废|损失|数量调整|暂停|补打|发运)原因"
     r"|issue(?:conditions?|reasons?|differencereasons?)|(?:removal|replace|hold|scrap|loss|qtyadjust|pause|reprint|shipping)reasons?"
 )
+EQUIPMENT_STATUS_TERMS = (
+    r"资源状态(?:码|原因)组|设备状态(?:码|原因)组|称重状态(?:码|原因)|称重配置|设备退还动作|退回设备动作"
+    r"|resstatus(?:code|reason)groups?|scalestatus(?:codes?|reasons?)|returnedequipmentactions?"
+)
+MAINTENANCE_ASSIGNMENT_TERMS = (
+    r"保养(?:要求)?(?:关联|分配|绑定|解绑)|(?:分配|解绑).{0,16}(?:保养|维护要求)"
+    r"|assignedmaintreqmaint|resourcemaintreqmaint|maintclassmaintreqmaint"
+)
 
 GROUP_TERMS = {
     "quality": r"事件.{0,30}(?:收到日期|报告日期|收件日期)|date_received|report_date|事件扩展资料|问题描述|召回编号|RMA编号|删除质量事件|检查表.{0,12}(?:挂接|响应|必填)|(?:挂接|绑定).{0,12}检查表|eventdata|updateeventdata|角色替代|角色授权|委托审批|日期委托|转委托|委托原因|delegation(?:task|reason)|delegate(?:date|task)|转派|受委托|决策码|审批|签批|电子签名|approval|(?:创建|新建|开启|重开|分派|提交).{0,20}事件|事件.{0,30}(?:简述|说明|资料|文字|创建|新建|开启|重开|分派|关闭|提交|草稿)|发现区域|updateevent|event (?:text|description|creation)|createevent|openqualityobject|changeowner|reassign|reopen|分流|triage|控制图|控制限|判异|移动极差|weco|xbar|i_mr|质量|全检|破坏性测试|destructive|损失|扣量|scrap|loss|changeqty|挂起|释放|不合格|缺陷|纠正|预防|处置|抽检|抽样|检验|批采样|采样状态|采样计数器|采样频率|采样计划|检验水平|接收数|拒收数|样本量|批量区间|冻结|解冻|隔离|报废|不良|返工|载具.{0,20}(?:数量|成员|范围|容器)|(?:数量|成员|范围|容器).{0,20}载具|carrier|quality|ncr|capa|spc|sampling|sampletest|inspection|sampledatapoint|aql|defect|rework|hold|release",
@@ -46,7 +54,8 @@ GROUP_TERMS = {
                  r"|maintenance(?:classes|reasons)|(?:recurring)?datereqs|thruputreqs|setupaccesses|carrier(?:families|groups|statuscodes|statusreasons)|tool(?:plans|groups|families)|scales|scale(?:groups|families)|shipmentdestination|printqueues|printerlabeldefinitions|schedulingroutes|erproutes|billofprocesses|productionprocesses|checklisttemplates|responsesets|processmodeltemplates|activitytemplates|triagespecs|employeegroups|rolepermissions|esig(?:requirements|meanings|rolegroups)|shopfloorsettings|salesorders|vendors|ordertypes|startreasons"
                  r"|" + BUSINESS_MODELING_TERMS + r"|" + APPROVAL_MODELING_TERMS + r"|" + QUALITY_MODELING_TERMS
                  + r"|" + CHANGE_MODELING_TERMS + r"|" + SPC_MODELING_TERMS + r"|" + SITE_POLICY_TERMS
-                 + r"|" + PRODUCTION_REASON_TERMS),
+                 + r"|" + PRODUCTION_REASON_TERMS + r"|" + EQUIPMENT_STATUS_TERMS
+                 + r"|" + MAINTENANCE_ASSIGNMENT_TERMS),
     "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
     "spec": r"spec|\bsp[-_][a-z0-9]|allowreprocess|allowoverrides|allowreworkto|规格|工艺|工序|作业指导书|文档|文件下载|作业文件|document|sop",
@@ -61,6 +70,7 @@ GROUP_TERMS = {
 GROUP_TERMS['quality'] += r'|' + QUALITY_MODELING_TERMS
 GROUP_TERMS['quality'] += r'|自动冻结|containerautoholdreqs?|损失原因|lossreasons?'
 GROUP_TERMS['reference'] += r'|' + PRODUCTION_REASON_TERMS
+GROUP_TERMS['resource'] += r'|' + MAINTENANCE_ASSIGNMENT_TERMS
 WRITE_TERMS = re.compile(r"保存草稿|补齐|补充资料|正式提交|提交事件|提交草稿|转派|委托给|(?:角色替代|角色授权).{0,20}(?:批准|拒绝|签批)|(?:批准|拒绝|签批).{0,20}(?:角色替代|角色授权)|挂接审批|挂接检查表|挂审批|重提|重新提交审批|发起审批|路由|取消审批|撤回审批|开启|重开|重新分派|分派|reassign|reopen|损失|扣量|报废|scrap|loss|冻结|解冻|关闭|登记|创建|新建|新增|修改|更新|调整|调到|变更|改成|改为|删除|重建|绑定|解绑|升版|导入|启动|开工|移站|过站|进站|出站|返工|不良|投料|补投|确认|继续执行|(?:停止|暂停).{0,8}计时|stoptimer|pausetasktimer|挂起|释放|create|update|delete|patch|start|move|rework|import", re.I)
 # Exact original paragraphs, tagged by the domains whose tools need them.
 # Empty domains are global discovery/safety rules. Keep the full constant for
@@ -129,6 +139,8 @@ ROUTING_SECTIONS = [
     (('material',), "变更应用、规范、工作流、协作者和变更包创建模板以及包类型、优先级、原因、状态原因使用现有目录工具。先用 get_catalog_contract 查看字段。ChangeMgtSpecs 和 ChangeMgtWorkflows 需要固定版本身份，升版或设为当前版本用 revise_catalog_item。实际变更包审批需独立事务契约。"),
     (('material', 'quality'), "正式 SPC 图定义、图类型、规则集、查询和连接用目录工具查看契约并维护。图定义读取用 get_quality_reference_details(kind=spc_chart, include_details=true)。SPC 连接创建或轮换使用服务端 password_secret 别名。原生参数和引擎验证使用现有 SPC 诊断。SPCControls 仅能核对契约，现场图参数保存在 SPCChartParams。隔离测试工具继续用于其固定测试对象。"),
     (('material', 'reference', 'quality'), "容器组、自动冻结要求、普通和动态编号规则、Smart Scan 规则及生产原因字典通过目录工具维护。普通编号规则沿用 list_numbering_rules/get_numbering_rule；新建明确流水初值，修改现有规则保留运行计数。自动冻结配置用 get_quality_reference_details(kind=auto_hold) 读取。生产原因列表用 list_production_reasons，损失原因及组沿用质量参考工具。正式发料的候选差异原因继续按原投料上下文查询。"),
+    (('material', 'resource'), "资源状态码组、状态原因组、称重状态码与原因、退回设备动作定义使用目录工具。组详情可展开直接成员、子组和 ResolvedEntries。状态引用可用 cdoTypeName 区分普通资源、载具和称重子类型。"),
+    (('material', 'resource'), "单设备直接分配并启用或停用并解绑已有保养要求，使用 prepare_resource_activation，指定要求版本。AssignedMaintReqMaint、ResourceMaintReqMaint、MaintClassMaintReqMaint 用 get_catalog_contract 核对契约。维护类或设备组分配的完整动作、关联键和级联范围待现场核实。"),
     (('material',), "员工、员工组、角色、角色权限和电子签名定义，使用目录工具的 Employees、EmployeeGroups、Roles、RolePermissionses、ESigRequirements、ESigRoleGroups 和 ESigMeanings。修改成员和签名明细先核对原 ID、原配置及引用。MES 权限错误如实返回。实际审批和电子签名使用原业务事务。"),
     (('material',), "销售订单、客户、供应商、订单类型、所有者、发运目的地与组和打印配置使用现有目录工具。标签定义可用 revise_catalog_item 升版；维护模板路径或打印队列配置不调用现场发运、打印或补打事务。"),
     (('material',), "培训要求组和现场基础配置分别用 TrainingReqGroups、ShopFloorSettingses、StartReasons 和 ReleaseReasons。培训成员可明确引用固定版本或当前版本，现场默认路线按同一版本语义解析。释放原因列表继续用 list_production_reasons(kind=release)。实际开工、释放和培训记录仍使用原业务工具。"),
@@ -207,7 +219,8 @@ def select_tools(all_tools: list[dict], messages: list[dict]) -> list[dict]:
     throughput_submission = re.search(r'上报|报工|带吞吐移站|(?:记录|提交|写入|落账|核实|复核).*(?:工时|人时)|(?:工时|人时).*(?:填报|记录|提交|写入|落账|核实|复核)|整单收尾|整单完工|工单完工', current)
     wants_write = bool(WRITE_TERMS.search(current) or task_submission or collection_submission or inspection_submission or triage_submission or event_text_clear or event_draft_save or level_reset or approval_decision_submission or throughput_submission)
     modeling_terms = (BUSINESS_MODELING_TERMS, APPROVAL_MODELING_TERMS, QUALITY_MODELING_TERMS,
-                      CHANGE_MODELING_TERMS, SPC_MODELING_TERMS, SITE_POLICY_TERMS, PRODUCTION_REASON_TERMS)
+                      CHANGE_MODELING_TERMS, SPC_MODELING_TERMS, SITE_POLICY_TERMS, PRODUCTION_REASON_TERMS,
+                      EQUIPMENT_STATUS_TERMS)
     if re.search('|'.join(modeling_terms), context) and re.search(
         r"维护|设为当前版本|\bset.{0,8}ror\b", current
     ):

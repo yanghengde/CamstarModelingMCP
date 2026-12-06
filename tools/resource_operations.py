@@ -443,7 +443,7 @@ async def prepare_resource_change(action: Literal['create','update'], resource_n
 
 @mcp.tool
 async def prepare_resource_activation(resource_name: str, maintenance_req_name: str, maintenance_req_revision: str, activated: bool, maintenance_req_kind: Literal['date','recurring_date','throughput']='date', resource_instance_id: str | None=None, comments: str='') -> str:
-    """准备给一个独立设备激活/停用明确版本维护要求的原生ResourceActivation计划。maintenance_req_kind明确date日期/recurring_date周期日期/throughput吞吐要求。不是设备开关机或Up/Down；类激活不在单设备入口覆盖。只读准备，不自动新建维护要求。"""
+    """为一个独立设备准备明确版本保养要求的直接启用或停用计划。ResourceActivation 启用时建立直接关联，停用时移除关联。按 date、recurring_date 或 throughput 选择现有定义。维护类继承关联由独立配置管理。"""
     return await prepare(dict(kind='activation',**locals()))
 
 

@@ -8,6 +8,7 @@ from core.modeling_payload import normalize_modeling_payload
 from tools import mcp, modeling_maintenance as native
 from tools import business_modeling as business
 from tools import change_management as change
+from tools import equipment_status_catalog as equipment_status
 from tools import quality_catalog as quality_modeling
 from tools import site_policy_catalog as site_policy
 from tools import spc_modeling as spc
@@ -40,7 +41,7 @@ ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReferen
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
                   | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog | ApprovalCatalog
                   | quality_modeling.CodeGroup | quality_modeling.ProcessTemplate | change.Configuration
-                  | spc.Configuration | site_policy.Policies | site_policy.ReasonGroups
+                  | spc.Configuration | site_policy.Policies | site_policy.ReasonGroups | equipment_status.Configuration
                   | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 DelegationReasonEntity = Literal['DelegationReasonCodes']
@@ -49,7 +50,7 @@ WritableCatalogEntity = (
     | site_policy.ExistingPolicies | site_policy.Reasons | site_policy.ExistingQualityReasons
 )
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
-CatalogEntity = MaintenanceEntity | WritableCatalogEntity | quality_modeling.BaseTemplate | spc.Control
+CatalogEntity = MaintenanceEntity | WritableCatalogEntity | quality_modeling.BaseTemplate | spc.Control | equipment_status.AssignmentService
 DetailEntity = ExtendedEntity | IdentityCatalog | quality_modeling.BaseTemplate | site_policy.Reasons
 BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs'] | quality_modeling.BaseTemplate
 CountableEntity = (
@@ -69,6 +70,7 @@ EntityService = {
     **spc.SERVICES, 'SPCControls': 'SPCControlMaint',
     **quality_modeling.SERVICES,
     **site_policy.SERVICES,
+    **equipment_status.SERVICES,
     'ApprovalSheetTemplates': 'ApprovalSheetTemplateMaint', 'ApprovalDecisionLists': 'ApprovalDecisionListMaint',
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
@@ -122,7 +124,7 @@ APPROVAL_DETAIL_FIELDS = {
 PROCESS_CONFIGURATION = business.SERVICES.keys() | change.SERVICES.keys()
 PROCESS_COLLECTIONS = business.COLLECTIONS | change.COLLECTIONS
 CHECKED_DEFINITIONS = (PROCESS_CONFIGURATION | APPROVAL_COLLECTIONS.keys() | quality_modeling.SERVICES.keys()
-                       | spc.SERVICES.keys() | site_policy.SERVICES.keys())
+                       | spc.SERVICES.keys() | site_policy.SERVICES.keys() | equipment_status.SERVICES.keys())
 IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
 PERSONNEL_ENTITIES = frozenset({'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses', 'ESigRequirements',
                                 'ESigRoleGroups', 'ESigMeanings'})
@@ -283,6 +285,8 @@ DELTA_COLLECTIONS = {
     **{entity: tuple(fields) for entity, fields in
        (PROCESS_COLLECTIONS | APPROVAL_COLLECTIONS | quality_modeling.COLLECTIONS | spc.COLLECTIONS
         | site_policy.COLLECTIONS).items()},
+    **dict.fromkeys(equipment_status.GROUP_MEMBERS, tuple(site_policy.GROUP_COLLECTIONS)),
+    'ScaleStatusCodes': ('statusReasons',),
     **{entity: tuple(fields) for entity, fields in IDENTITY_COLLECTIONS.items()},
     'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
     'RecipeLists': ('tasks',), 'TrainingRequirements': ('trainers',),
@@ -325,6 +329,7 @@ DETAIL_COLLECTIONS.update(APPROVAL_COLLECTIONS)
 DETAIL_COLLECTIONS.update(spc.COLLECTIONS)
 DETAIL_COLLECTIONS.update(site_policy.COLLECTIONS)
 DETAIL_COLLECTIONS.update(dict.fromkeys(site_policy.GROUP_MEMBERS, site_policy.GROUP_DETAILS))
+DETAIL_COLLECTIONS.update(dict.fromkeys(equipment_status.GROUP_MEMBERS, site_policy.GROUP_DETAILS))
 DETAIL_COLLECTIONS.update(quality_modeling.TEMPLATE_DETAILS)
 DETAIL_COLLECTIONS.update({
     entity: {**quality_modeling.GROUP_COLLECTIONS, 'resolvedEntries': 'ResolvedEntries'}
@@ -667,7 +672,7 @@ def _body(entity, fields, contract, *, require_fields=False, password_secret=Non
         if entity in MAINTENANCE_REQUIREMENTS:
             for collection in DELTA_COLLECTIONS[entity]:
                 _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
-    elif entity in EQUIPMENT_ENTITIES and not path.endswith('/RequestSelectionValues'):
+    elif (entity in EQUIPMENT_ENTITIES or entity in equipment_status.SERVICES) and not path.endswith('/RequestSelectionValues'):
         for collection in DELTA_COLLECTIONS.get(entity, ()):
             _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
         _validate_equipment_fields(entity, payload)
@@ -802,8 +807,8 @@ def _validate_repair_fields(entity, payload, method, schema, schemas):
 def _validate_equipment_fields(entity, payload):
     if payload.get('availability') is not None and payload['availability'] not in (1, 2):
         raise ValueError('availability 须为 1（可用）或 2（不可用）。')
-    if entity == 'CarrierStatusCodes' and payload.get('resourceState') is not None and payload['resourceState'] not in range(1, 7):
-        raise ValueError('载具状态码的 resourceState 须为 1..6。')
+    if entity in ('CarrierStatusCodes', 'ScaleStatusCodes') and payload.get('resourceState') is not None and payload['resourceState'] not in range(1, 7):
+        raise ValueError('状态码的 resourceState 须为 1..6。')
     if entity == 'Scales' and any(payload.get(key) is not None and payload[key] < 0
                                   for key in ('decimalPrecision', 'decimalScale')):
         raise ValueError('称重设备的小数精度与小数位数须为非负整数。')
@@ -1235,10 +1240,13 @@ async def _check_catalog_references(entity, payload, target=None):
     if entity in site_policy.GROUP_MEMBERS:
         await _check_group_references(ReadContext(), entity, site_policy.GROUP_MEMBERS[entity], payload, target)
         return
+    if entity in equipment_status.GROUP_MEMBERS:
+        await _check_group_references(ReadContext(), entity, equipment_status.GROUP_MEMBERS[entity], payload, target)
+        return
     if entity == 'ContainerAutoHoldReqs' and payload.get('mfgOrder') is not None:
         payload['mfgOrder'] = await _resolve_catalog_reference(ReadContext(2), 'MfgOrders', payload['mfgOrder'])
         return
-    if entity in EQUIPMENT_ENTITIES:
+    if entity in EQUIPMENT_ENTITIES or entity == 'ScaleStatusCodes':
         await _check_equipment_references(entity, payload, target)
         return
     if entity in MAINTENANCE_ENTITIES:
@@ -1546,7 +1554,8 @@ async def _check_group_references(ctx, entity, member, payload, target):
         if member == 'Containers':
             await _resolve_container_reference(ctx, ref)
         else:
-            ref.update(await _resolve_catalog_reference(ctx, member, ref))
+            catalog = equipment_status.status_catalog(member, ref) if entity in equipment_status.GROUP_MEMBERS else member
+            ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
 
 
 async def _check_equipment_references(entity, payload, target):
@@ -1587,10 +1596,13 @@ async def _check_equipment_references(entity, payload, target):
         root = {'documentSet': 'DocumentSets'}
         rows = [(row, field, catalog) for row in _catalog_detail_values(payload, 'details')
                 for field, catalog in TOOL_PLAN_REFERENCES.items() if row.get(field) is not None]
-    elif entity == 'CarrierStatusCodes':
+    elif entity in ('CarrierStatusCodes', 'ScaleStatusCodes'):
         root = {'resourceStatusReasons': 'ResStatusReasonGroups'}
         for ref in _catalog_detail_values(payload, 'statusReasons'):
-            catalog = 'CarrierStatusReasons' if ref.get('cdoTypeName') == 'CarrierStatusReason' else 'ResourceStatusReasons'
+            if entity == 'ScaleStatusCodes':
+                catalog = equipment_status.status_catalog('ResourceStatusReasons', ref)
+            else:
+                catalog = 'CarrierStatusReasons' if ref.get('cdoTypeName') == 'CarrierStatusReason' else 'ResourceStatusReasons'
             member_references.append((ref, catalog))
 
     supplied = rows + [(payload, field, catalog) for field, catalog in root.items() if payload.get(field) is not None]
@@ -1782,6 +1794,10 @@ async def _expand_catalog_details(ctx, entity, base, fields, *, collection_read=
         structural.update(TRAINING_GROUP_DETAILS)
     if entity in site_policy.GROUP_MEMBERS:
         structural.update(site_policy.GROUP_DETAILS.values())
+    if entity in equipment_status.GROUP_MEMBERS:
+        structural.update(site_policy.GROUP_DETAILS.values())
+    if entity == 'ScaleStatusCodes':
+        structural.add('StatusReasons')
     if entity == 'ContainerAutoHoldReqs':
         structural.update(site_policy.AUTO_HOLD_LISTS.values())
     structural.update(business.STRUCTURAL.get(entity, ()))
@@ -2051,6 +2067,14 @@ async def get_catalog_contract(
 ) -> str:
     """读取现场 Swagger。maintenance=true 查看原生维护服务，schema_name 查看请求引用类型。"""
     try:
+        if entity in equipment_status.ASSIGNMENT_SCOPES:
+            if operation not in native.ROUTES:
+                raise ValueError('保养关联维护服务仅核对 perform_event、advanced_event、update 或 selection_values 契约。')
+            service = native.MaintenanceService(entity, entity.removesuffix('Maint'), 'assignment')
+            contract = await native.get_contract(service, operation, keyed, key_format, schema_name)
+            return raw_json({**json.loads(contract), 'write_enabled': False,
+                             'scope': equipment_status.ASSIGNMENT_SCOPES[entity],
+                             'support_note': equipment_status.ASSIGNMENT_NOTE})
         if maintenance:
             contract = await native.get_contract(_native_service(entity), operation, keyed, key_format, schema_name)
             if entity == 'SPCControls':
@@ -2151,7 +2175,7 @@ async def request_catalog_selection_values(
     try:
         if entity in IDENTITY_ENTITIES:
             raise ValueError('管理目录的选择值请通过关联目录查询。')
-        if entity in ('SPCControls', 'SPCConnections'):
+        if entity in ('SPCControls', 'SPCConnections') or entity in equipment_status.ASSIGNMENT_SCOPES:
             raise ValueError('请使用 get_catalog_contract 核对该实体的配置契约。')
         if maintenance:
             return await native.invoke(_native_service(entity), 'selection_values', fields,

@@ -58,6 +58,56 @@ def test_catalog_registration_and_routing():
             {'role': 'user', 'content': f'维护 {entity}'},
         ])}
         assert {'get_catalog_contract', 'update_catalog_item'} <= names
+    for entity in catalog.equipment_status.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item'} <= names
+
+
+def test_resource_status_code_group_resolves_explicit_status_subtypes(monkeypatch):
+    lookup = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', lookup)
+    fields = {'entries': [
+        {'name': 'Available'},
+        {'name': 'Scale Ready', 'cdoTypeName': 'ScaleStatusCode'},
+        {'name': 'Carrier Ready', 'cdoTypeName': 'CarrierStatusCode'},
+    ]}
+    asyncio.run(catalog._check_catalog_references('ResStatusCodeGroups', fields))
+    assert [call.args[1] for call in lookup.await_args_list] == [
+        'ResourceStatusCodes', 'ScaleStatusCodes', 'CarrierStatusCodes',
+    ]
+    assert all(row['instanceId'] == ID for row in fields['entries'])
+
+
+def test_scale_status_code_binds_reason_group_and_explicit_scale_reasons(monkeypatch):
+    resolve = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    payload = {'availability': 1, 'resourceStatusReasons': {'name': 'Group'}, 'statusReasons-Expanded': [{
+        'listItemAction': 'add', 'value': {'name': 'Calibrated', 'cdoTypeName': 'ScaleStatusReason'},
+    }]}
+    catalog._validate_equipment_fields('ScaleStatusCodes', payload)
+    asyncio.run(catalog._check_catalog_references('ScaleStatusCodes', payload))
+    assert [call.args[1] for call in resolve.await_args_list] == ['ResStatusReasonGroups', 'ScaleStatusReasons']
+    assert payload['statusReasons-Expanded'][0]['value']['instanceId'] == ID
+    with pytest.raises(ValueError, match='availability'):
+        catalog._validate_equipment_fields('ScaleStatusCodes', {'availability': 3})
+
+
+@pytest.mark.parametrize('entity', ['AssignedMaintReqMaint', 'ResourceMaintReqMaint', 'MaintClassMaintReqMaint'])
+def test_maintenance_assignment_only_has_contract_discovery(monkeypatch, entity):
+    read = AsyncMock(return_value=json.dumps({'method': 'POST', 'path': '/api/' + entity + '/PerformEvent'}))
+    send = AsyncMock()
+    monkeypatch.setattr(catalog.native, 'get_contract', read)
+    monkeypatch.setattr(catalog, 'request', send)
+    result = run(catalog.get_catalog_contract(entity, 'perform_event', keyed=False))
+    assert result['write_enabled'] is False and 'prepare_resource_activation' in result['support_note']
+    service, operation, keyed, *_ = read.await_args.args
+    assert (service.name, operation, keyed) == (entity, 'perform_event', False)
+    denied = run(catalog.request_catalog_selection_values(entity, maintenance=True))
+    assert denied['submission_state'] == 'not_submitted'
+    assert entity not in catalog.WRITABLE_CATALOG_ENTITIES
+    send.assert_not_awaited()
 
 
 @pytest.mark.parametrize('entity', ('NumberingRules', 'DynamicNumberingRules'))
@@ -612,6 +662,7 @@ def test_instruction_details_expands_original_instance_and_marks_pagination(monk
 
 @pytest.mark.parametrize(('entity', 'collection'), [
     ('TaskLists', 'VariantTasks'), ('DateReqs', 'Checklist'), ('CarrierStatusCodes', 'StatusReasons'),
+    ('ScaleStatusCodes', 'StatusReasons'),
     ('PrinterLabelDefinitions', 'LabelTags'), ('ERPRoutes', 'RouteSteps'),
     ('ResponseSets', 'Responses'), ('Customers', 'CustomerContacts'),
 ])
@@ -624,7 +675,8 @@ def test_detail_selection_for_all_stages(monkeypatch, entity, collection):
     revision = 'A' if entity in catalog.REVISIONED else None
     result = run(catalog.get_catalog_item(entity, name='Sample', revision=revision, detail_fields=[collection]))
     assert result['complete'] and result['data'][collection] == []
-    expected = {'$select': 'InstanceID,Name,StatusReasons'} if entity == 'CarrierStatusCodes' else {'$expand': collection}
+    expected = ({'$select': 'InstanceID,Name,StatusReasons'} if entity in ('CarrierStatusCodes', 'ScaleStatusCodes')
+                else {'$expand': collection})
     assert read.await_args.kwargs['params'] == expected
     result = run(catalog.get_catalog_item(entity, instance_id=ID, detail_fields=['Unlisted']))
     assert result['submission_state'] == 'not_submitted'

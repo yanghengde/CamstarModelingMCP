@@ -5,6 +5,13 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "设备与称重状态配置",
+      "groups": ["material", "resource"],
+      "entities": ["ResStatusCodeGroups", "ResStatusReasonGroups", "ScaleStatusCodes", "ScaleStatusReasons", "ReturnedEquipmentActions"],
+      "summary": "目录工具维护状态码和原因组、称重状态码及原因、退回设备动作定义。可展开组成员、子组及继承成员，并按明确的状态子类型核对引用。",
+      "limitation": "实际配置写入待现场验收。单设备建立或移除直接保养关联沿用 ResourceActivation，三类建模关联服务可查契约，维护类和设备组级联语义待验证。"
+    },
+    {
       "title": "容器组与现场策略",
       "groups": ["material", "container", "reference"],
       "entities": ["ContainerGroups", "DynamicNumberingRules", "SmartScanRules"],

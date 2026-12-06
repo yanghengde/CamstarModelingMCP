@@ -37,6 +37,12 @@
 
 设备可用性用资源设置事务，`availability=1` 为Up，`2`为Down。配置状态模型时，目标状态码及可用性必须一致，转换规则由MES继续验证。维护要求激活不等于已经完成维护任务；第3部分不包含第G08项维修、保养工单和完成维护流程。
 
+## 保养关联建模契约
+
+单设备的直接分配并启用，以及停用并解绑，继续使用 `prepare_resource_activation`。日期要求的现场验收已核对启用后新增 `AssignedMaintReq` 与 `MaintenanceStatus`，停用后移除该直接关联。
+
+可用 `get_catalog_contract(entity=..., operation=perform_event)` 查看 `AssignedMaintReqMaint`、`ResourceMaintReqMaint`、`MaintClassMaintReqMaint`。用 `keyed=false` 查看集合请求。现场三类 Swagger 都列出 `New`、`ExecuteAdd`、`Load`、`Delete` 和 `ExecuteDelete`，集合 `PerformEvent` 只声明 `event`，按键版本另接收 `data`。目前没有可供核实的关联样本。维护类及设备组的父对象和关联键、实际分配及解绑次序、对成员设备维护状态的影响仍待验收。
+
 ## 现场验收结果
 
 独立前缀：`CDX-R3-20261109`。本轮保留13个顶层测试对象，没有修改既有生产对象。
