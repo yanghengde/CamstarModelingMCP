@@ -38,7 +38,7 @@
 - `prepare_quality_approval_delegation_batch` 通过原生 `DelegateTasks` 处理同组织内 2–5 个不同基础 Event/CAPA 的当前审批条目。每条均须满足首次转派条件，全部由同一员工发起并转给同一员工。原生模型 `DelegateTasks_Populate` 将每个输入对象用作具体审批条目，并从其父表取得所属对象。确认后单次提交，同时占用所有关联对象和审批表。检查时按条目和周期返回原生历史，须核实全部目标后再作最终审计。
 - `list_approval_date_delegations` 按原分配员工分页查询日期委托，包括应用类型、起止 GMT 和转委托标志。委托原因查询沿用质量参考资料工具。名称、描述和备注可通过目录工具维护 `DelegationReasonCodes`，冻结状态由 MES 提供。
 
-现场 Swagger 的 `DelegationTaskMaint` 暴露通用维护事件和按 ID 更新的契约。原生模型只声明 `ChangeManagement` 应用类型，并且仅未来任务可删除。日期任务的创建、改期、撤销和实际影响的审批范围仍待核实。扩展写入已纳入隔离回归，现场写入及通知仍待验收。
+可通过 `get_catalog_contract(entity=DelegationTaskMaint, operation=perform_event)` 核对原生请求契约。集合 `PerformEvent` 只声明 `event`，按键版本另接收 `data`；`AdvancedPerformEvent` 声明前后数据和两步事件。原生选择值仅返回 `ChangeManagement`（1），日期任务明细须提供委托双方、原因及起止 GMT。当前持久日期委托无样本，创建、改期、撤销的事件次序、撤销时点校验和实际审批影响仍待核实。审批条目转派的现场写入及通知同样待验收。
 
 执行前重读完整对象、表/周期、条目、历史、原因、双方员工和原生角色组织函数/快照。变化即停止旧计划。400、超时、取消、执行后本地日志失败等不重试；日志失败返回无法确定并保留in_flight，须最终审计恢复。新建计划、换工具或重新输入签名均不能绕过unknown/in_flight占用。
 

@@ -63,6 +63,27 @@ def test_catalog_registration_and_routing():
             {'role': 'user', 'content': f'维护 {entity}'},
         ])}
         assert {'get_catalog_contract', 'update_catalog_item'} <= names
+    for entity in catalog.training_status.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item'} <= names
+
+
+def test_training_record_status_permission_matches_native_enum(monkeypatch):
+    entity = 'TrainingRecordStatuses'
+    schema = {'type': 'object', 'required': ['name', 'permission'],
+              'properties': {'name': {'type': 'string'}, 'permission': {'type': 'integer'}}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    contract = ('POST', '/api/' + entity, op, {})
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=contract))
+    values = run(catalog.get_catalog_contract(entity, 'create'))['permission_values']
+    assert values == {'Allow': 1, 'Disallow': 2, 'AllowWithESig': 3}
+    for value in values.values():
+        assert catalog._body(entity, {'Name': 'Qualified', 'Permission': value}, contract,
+                             require_fields=True) == {'name': 'Qualified', 'permission': value}
+    with pytest.raises(ValueError, match='AllowWithESig=3'):
+        catalog._body(entity, {'name': 'Qualified', 'permission': 9}, contract, require_fields=True)
 
 
 def test_resource_status_code_group_resolves_explicit_status_subtypes(monkeypatch):
@@ -94,14 +115,20 @@ def test_scale_status_code_binds_reason_group_and_explicit_scale_reasons(monkeyp
         catalog._validate_equipment_fields('ScaleStatusCodes', {'availability': 3})
 
 
-@pytest.mark.parametrize('entity', ['AssignedMaintReqMaint', 'ResourceMaintReqMaint', 'MaintClassMaintReqMaint'])
-def test_maintenance_assignment_only_has_contract_discovery(monkeypatch, entity):
+@pytest.mark.parametrize(('entity', 'existing_tool'), [
+    ('AssignedMaintReqMaint', 'prepare_resource_activation'),
+    ('ResourceMaintReqMaint', 'prepare_resource_activation'),
+    ('MaintClassMaintReqMaint', 'prepare_resource_activation'),
+    ('TrainingRecordMaint', 'get_employee_training_records'),
+    ('DelegationTaskMaint', 'list_approval_date_delegations'),
+])
+def test_record_maintenance_only_has_contract_discovery(monkeypatch, entity, existing_tool):
     read = AsyncMock(return_value=json.dumps({'method': 'POST', 'path': '/api/' + entity + '/PerformEvent'}))
     send = AsyncMock()
     monkeypatch.setattr(catalog.native, 'get_contract', read)
     monkeypatch.setattr(catalog, 'request', send)
     result = run(catalog.get_catalog_contract(entity, 'perform_event', keyed=False))
-    assert result['write_enabled'] is False and 'prepare_resource_activation' in result['support_note']
+    assert result['write_enabled'] is False and existing_tool in result['support_note']
     service, operation, keyed, *_ = read.await_args.args
     assert (service.name, operation, keyed) == (entity, 'perform_event', False)
     denied = run(catalog.request_catalog_selection_values(entity, maintenance=True))

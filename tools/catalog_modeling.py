@@ -12,6 +12,7 @@ from tools import equipment_status_catalog as equipment_status
 from tools import quality_catalog as quality_modeling
 from tools import site_policy_catalog as site_policy
 from tools import spc_modeling as spc
+from tools import training_status_catalog as training_status
 from tools.modeling_details import _has_next_link, raw_json
 from tools.process_context import ReadContext
 from tools.production_reporting import container_state, identifier
@@ -42,6 +43,7 @@ ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReferen
                   | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog | ApprovalCatalog
                   | quality_modeling.CodeGroup | quality_modeling.ProcessTemplate | change.Configuration
                   | spc.Configuration | site_policy.Policies | site_policy.ReasonGroups | equipment_status.Configuration
+                  | training_status.Configuration
                   | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 DelegationReasonEntity = Literal['DelegationReasonCodes']
@@ -50,7 +52,8 @@ WritableCatalogEntity = (
     | site_policy.ExistingPolicies | site_policy.Reasons | site_policy.ExistingQualityReasons
 )
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
-CatalogEntity = MaintenanceEntity | WritableCatalogEntity | quality_modeling.BaseTemplate | spc.Control | equipment_status.AssignmentService
+CatalogEntity = (MaintenanceEntity | WritableCatalogEntity | quality_modeling.BaseTemplate | spc.Control
+                 | equipment_status.AssignmentService | training_status.RecordService)
 DetailEntity = ExtendedEntity | IdentityCatalog | quality_modeling.BaseTemplate | site_policy.Reasons
 BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs'] | quality_modeling.BaseTemplate
 CountableEntity = (
@@ -71,6 +74,7 @@ EntityService = {
     **quality_modeling.SERVICES,
     **site_policy.SERVICES,
     **equipment_status.SERVICES,
+    **training_status.SERVICES,
     'ApprovalSheetTemplates': 'ApprovalSheetTemplateMaint', 'ApprovalDecisionLists': 'ApprovalDecisionListMaint',
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
@@ -124,7 +128,13 @@ APPROVAL_DETAIL_FIELDS = {
 PROCESS_CONFIGURATION = business.SERVICES.keys() | change.SERVICES.keys()
 PROCESS_COLLECTIONS = business.COLLECTIONS | change.COLLECTIONS
 CHECKED_DEFINITIONS = (PROCESS_CONFIGURATION | APPROVAL_COLLECTIONS.keys() | quality_modeling.SERVICES.keys()
-                       | spc.SERVICES.keys() | site_policy.SERVICES.keys() | equipment_status.SERVICES.keys())
+                       | spc.SERVICES.keys() | site_policy.SERVICES.keys() | equipment_status.SERVICES.keys()
+                       | training_status.SERVICES.keys())
+READ_ONLY_NATIVE_CONTRACTS = {
+    **{name: (scope, equipment_status.ASSIGNMENT_NOTE) for name, scope in equipment_status.ASSIGNMENT_SCOPES.items()},
+    **{name: (scope, training_status.RECORD_ENVELOPES_NOTE + note)
+       for name, (scope, note) in training_status.RECORD_CONTRACTS.items()},
+}
 IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
 PERSONNEL_ENTITIES = frozenset({'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses', 'ESigRequirements',
                                 'ESigRoleGroups', 'ESigMeanings'})
@@ -651,6 +661,9 @@ def _body(entity, fields, contract, *, require_fields=False, password_secret=Non
     allowed_deltas = {collection + '-Expanded' for collection in collections}
     payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True,
                                          odata_deltas=bool(collections) or entity in PROCESS_CONFIGURATION)
+    if (entity == 'TrainingRecordStatuses' and 'permission' in payload
+            and payload['permission'] not in training_status.TRAINING_PERMISSION.values()):
+        raise ValueError('培训状态权限使用 Allow=1、Disallow=2 或 AllowWithESig=3。')
     if entity == 'DelegationReasonCodes' and set(payload) - {'name', 'description', 'notes'}:
         raise ValueError('委托原因仅维护名称、描述和备注。')
     for key in payload:
@@ -2067,14 +2080,13 @@ async def get_catalog_contract(
 ) -> str:
     """读取现场 Swagger。maintenance=true 查看原生维护服务，schema_name 查看请求引用类型。"""
     try:
-        if entity in equipment_status.ASSIGNMENT_SCOPES:
+        if entity in READ_ONLY_NATIVE_CONTRACTS:
             if operation not in native.ROUTES:
-                raise ValueError('保养关联维护服务仅核对 perform_event、advanced_event、update 或 selection_values 契约。')
-            service = native.MaintenanceService(entity, entity.removesuffix('Maint'), 'assignment')
+                raise ValueError('该记录维护服务可核对 perform_event、advanced_event、update 或 selection_values 契约。')
+            scope, note = READ_ONLY_NATIVE_CONTRACTS[entity]
+            service = native.MaintenanceService(entity, entity.removesuffix('Maint'), 'item')
             contract = await native.get_contract(service, operation, keyed, key_format, schema_name)
-            return raw_json({**json.loads(contract), 'write_enabled': False,
-                             'scope': equipment_status.ASSIGNMENT_SCOPES[entity],
-                             'support_note': equipment_status.ASSIGNMENT_NOTE})
+            return raw_json({**json.loads(contract), 'write_enabled': False, 'scope': scope, 'support_note': note})
         if maintenance:
             contract = await native.get_contract(_native_service(entity), operation, keyed, key_format, schema_name)
             if entity == 'SPCControls':
@@ -2090,6 +2102,8 @@ async def get_catalog_contract(
             out['password_source'] = '使用目录工具参数 password_secret 选择服务端 SPC 口令别名。'
         if entity in site_policy.NUMBERING and operation in ('create', 'update'):
             out['counter_policy'] = '新建须显式提供契约所需初值，修改保留现有流水，分配状态由 MES 维护。'
+        if entity == 'TrainingRecordStatuses' and operation in ('create', 'update'):
+            out['permission_values'] = training_status.TRAINING_PERMISSION
         if operation == 'get' and entity in DETAIL_COLLECTIONS:
             out['detail_fields'] = list(DETAIL_COLLECTIONS[entity].values())
         if operation == 'get' and entity in business.PROCESS_COLLECTION_READS:
@@ -2175,7 +2189,7 @@ async def request_catalog_selection_values(
     try:
         if entity in IDENTITY_ENTITIES:
             raise ValueError('管理目录的选择值请通过关联目录查询。')
-        if entity in ('SPCControls', 'SPCConnections') or entity in equipment_status.ASSIGNMENT_SCOPES:
+        if entity in ('SPCControls', 'SPCConnections') or entity in READ_ONLY_NATIVE_CONTRACTS:
             raise ValueError('请使用 get_catalog_contract 核对该实体的配置契约。')
         if maintenance:
             return await native.invoke(_native_service(entity), 'selection_values', fields,

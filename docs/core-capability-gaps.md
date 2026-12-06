@@ -43,7 +43,9 @@ Modeling 586 个分组、Shopfloor 249 个分组、Query 61 个分组；针对�
 | 派工和维修字典 | `DispatchRules`、`JobRepairCodes` |
 | 培训 | `TrainingRequirements`、`TrainingPlans` |
 
-`get_employee_training_records` 按员工和固定培训要求版本查询记录。部署的 `TrainingRecords` Swagger 返回 404，`TrainingRecordMaint` 可读取契约，记录写入仍待核对人员、状态和签名要求。
+`get_employee_training_records` 按员工和固定培训要求版本查询记录。状态字典 `TrainingRecordStatuses`、`OrderStatuses`、`MfgOrderTaskStatuses` 通过目录工具独立维护。培训状态权限现场选择值为 Allow=1、Disallow=2、AllowWithESig=3。
+
+`TrainingRecordMaint` 可用 `get_catalog_contract` 核对。集合 `PerformEvent` 只声明 `event`，按键版本另接收 `data`，`AdvancedPerformEvent` 声明前后数据与两步事件。现场契约列出培训人、员工角色、签名要求及到期日处理事件。当前持久培训记录无样本，实际保存次序、签名与状态权限仍待验收。
 
 `RemoteReceive` 仍缺发送端容器快照及接收对账证据。`EmptyMaterialContainer` 的服务明细在部署 Swagger 中同时标为必填和只读，需核实原生明细生成。`PLMApprovePackage` 仍缺 PLM 包、审批决定和签名的现场关联证据。
 
