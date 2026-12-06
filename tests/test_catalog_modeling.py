@@ -39,6 +39,115 @@ def test_catalog_registration_and_routing():
         assert 'update_catalog_item' in {item['function']['name'] for item in selected}
     selected = select_tools(tools, [{'role': 'user', 'content': '维护审批模板和决策清单'}])
     assert 'update_catalog_item' in {item['function']['name'] for item in selected}
+    selected = select_tools(tools, [{'role': 'user', 'content': '维护 NCRFailureCodes 和阶段模板'}])
+    assert {'update_catalog_item', 'get_quality_reference_details'} <= {
+        item['function']['name'] for item in selected
+    }
+    for entity in catalog.change.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item'} <= names
+
+
+def test_change_package_creation_template_resolves_objects_in_correct_catalogs(monkeypatch):
+    resolve = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    payload = {
+        'packageOwner': {'name': 'Reviewer'}, 'ownerRole': {'name': 'Engineering'},
+        'packageType': {'name': 'Process'}, 'packageCreationReason': {'name': 'Change'},
+        'packagePriorityCode': {'name': 'Normal'}, 'workflow': {'name': 'Change route', 'revision': 'A'},
+        'approvalTemplate': {'name': 'Approval'}, 'collaboratorTemplate': {'name': 'Collaborators'},
+        'sourceSystem': {'name': 'Source'}, 'targetSystems-Expanded': [
+            {'listItemAction': 'add', 'value': {'name': 'Target'}},
+        ],
+    }
+    asyncio.run(catalog._check_catalog_references('PackageCreationTemplates', payload))
+    observed = {call.args[2]['name']: call.args[1] for call in resolve.await_args_list}
+    assert observed == {
+        'Reviewer': 'Employees', 'Engineering': 'Roles', 'Process': 'PackageTypes',
+        'Change': 'ChangePackageReasons', 'Normal': 'ChangePackagePriorities', 'Change route': 'ChangeMgtWorkflows',
+        'Approval': 'ApprovalSheetTemplates', 'Collaborators': 'CollaboratorTemplates',
+        'Source': 'TargetSystems', 'Target': 'TargetSystems',
+    }
+    assert payload['targetSystems-Expanded'][0]['value']['instanceId'] == ID
+    assert payload['workflow']['revision'] == 'A'
+
+
+def test_change_application_expands_only_its_configuration_collections(monkeypatch):
+    entity = 'ChangeMgtApplications'
+    root = {'InstanceID': ID, 'Name': 'Configuration'}
+    fields = tuple(catalog.change.COLLECTIONS[entity].values())
+    reads = AsyncMock(side_effect=[json.dumps(root), json.dumps({**root, **dict.fromkeys(fields, [])})])
+    monkeypatch.setattr(process_context, 'request', reads)
+    result = run(catalog.get_catalog_item(entity, instance_id=ID, include_details=True))
+    assert result['complete'] and all(result['data'][field] == [] for field in fields)
+    assert reads.await_args.kwargs['params'] == {'$expand': ','.join(fields)}
+
+
+def test_collaborator_template_prevents_setting_runtime_status():
+    schemas = {'CollaboratorEntryChanges': {'required': ['collaborator', 'role', 'sheetLevel']}}
+    schema = {'properties': {'collaboratorEntries': {
+        'items': {'$ref': '#/components/schemas/CollaboratorEntryChanges'},
+    }}}
+    row = {'collaborator': {'name': 'Engineer'}, 'role': {'name': 'Reviewer'}, 'sheetLevel': 1, 'status': 1}
+    catalog._validate_process_definition('CollaboratorTemplates', {'collaboratorEntries': [row]}, 'POST', schema, schemas)
+    with pytest.raises(ValueError, match='待处理状态'):
+        catalog._validate_process_definition(
+            'CollaboratorTemplates', {'collaboratorEntries': [{**row, 'status': 2}]}, 'POST', schema, schemas,
+        )
+
+
+def test_quality_dictionary_uses_existing_reads_and_catalog_writes():
+    def choices(annotation):
+        return {option for arg in catalog.get_args(annotation) for option in catalog.get_args(arg)}
+
+    dictionary = set(catalog.get_args(catalog.quality_modeling.Dictionary))
+    assert dictionary <= choices(catalog.WritableCatalogEntity)
+    assert dictionary.isdisjoint(choices(catalog.BrowsableEntity) | choices(catalog.DetailEntity))
+    assert 'ProcessObjectTemplates' not in catalog.WRITABLE_CATALOG_ENTITIES
+    assert 'ProcessObjectTemplates' in choices(catalog.DetailEntity)
+
+
+def test_quality_failure_mode_group_rejects_nested_self_reference(monkeypatch):
+    child = {'Name': 'Child', 'InstanceID': '00000000000000bb', 'Groups': [{'Name': 'Parent', 'InstanceID': ID}]}
+    resolve = AsyncMock(return_value=child)
+    monkeypatch.setattr(catalog.ReadContext, 'resolve', resolve)
+    with pytest.raises(ValueError, match='循环'):
+        asyncio.run(catalog._check_quality_dictionary_references(
+            'FailureModeGroups', {'groups': [{'name': 'Child'}]}, {'Name': 'Parent', 'InstanceID': ID},
+        ))
+    assert resolve.await_args.args[0] == 'FailureModeGroups'
+
+
+def test_quality_investigation_binds_failure_mode_severity_and_action(monkeypatch):
+    resolve = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    payload = {'failures-Expanded': [{'listItemAction': 'add', 'value': {
+        'failureMode': {'name': 'Mode'}, 'failureSeverity': {'name': 'Severity'}, 'failureType': {'name': 'Action'},
+    }}]}
+    asyncio.run(catalog._check_catalog_references('ActivityTemplateInvestigations', payload))
+    assert [call.args[1] for call in resolve.await_args_list] == ['FailureModes', 'FailureSeverities', 'FailureActionTypes']
+    assert payload['failures-Expanded'][0]['value']['failureSeverity']['instanceId'] == ID
+
+
+def test_quality_stage_approval_definitions_use_existing_templates_and_reject_execution_fields(monkeypatch):
+    resolve = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    schema = {'ApprovalSheetChanges': {'required': ['approvalDecisionList']},
+              'ApprovalSheetEntryChanges': {'required': ['sheetLevel', 'editOption', 'substituteOption']}}
+    entry = {'approver': {'name': 'Reviewer'}, 'approverRole': {'name': 'Quality'},
+             'sheetLevel': 1, 'editOption': 1, 'substituteOption': 1}
+    payload = {'approvalSheets': [{'approvalDecisionList': {'name': 'Decisions'},
+                                  'approvalSheetTemplate': {'name': 'Template'}, 'approvalEntries': [entry]}]}
+    catalog._validate_quality_definition(payload, 'POST', schema)
+    asyncio.run(catalog._check_catalog_references('PhaseTemplates', payload))
+    assert [call.args[1] for call in resolve.await_args_list] == [
+        'ApprovalSheetTemplates', 'ApprovalDecisionLists', 'Employees', 'Roles',
+    ]
+    entry['firstRoutedOn'] = '2026-12-06T01:00:00Z'
+    with pytest.raises(ValueError, match='定义字段'):
+        catalog._validate_quality_definition(payload, 'POST', schema)
 
 
 def approval_contract(entity, method):
@@ -157,7 +266,11 @@ def test_business_rule_definition_resolves_handler_and_reads_expanded_data(monke
     assert reads.await_args.kwargs['params']['$expand'] == 'Data($expand=Parameters)'
 
 
-def test_business_workflow_uses_its_own_typed_steps():
+@pytest.mark.parametrize(('entity', 'step_type', 'spec_entity'), [
+    ('BusinessProcessWorkflows', '#modeling.BusinessProcessSpecStepChanges', 'BusinessProcessSpecs'),
+    ('ChangeMgtWorkflows', '#modeling.ChangeMgtSpecStepChanges', 'ChangeMgtSpecs'),
+])
+def test_workflow_configuration_uses_its_own_typed_steps(monkeypatch, entity, step_type, spec_entity):
     ref = lambda name: {'$ref': f'#/components/schemas/{name}'}
     schema = {'type': 'object', 'properties': {'steps': {'type': 'array', 'items': ref('StepChanges')}}}
     schemas = {
@@ -168,16 +281,20 @@ def test_business_workflow_uses_its_own_typed_steps():
         }},
     }
     op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
-    contract = ('POST', '/api/BusinessProcessWorkflows', op, schemas)
+    contract = ('POST', '/api/' + entity, op, schemas)
     fields = {'Steps': [{
-        '@odata.type': '#modeling.BusinessProcessSpecStepChanges', 'Name': 'Approve',
+        '@odata.type': step_type, 'Name': 'Approve',
         'Spec': {'Name': 'Approval', 'Revision': 'A'},
     }]}
-    payload = catalog._body('BusinessProcessWorkflows', fields, contract, require_fields=True)
+    payload = catalog._body(entity, fields, contract, require_fields=True)
     assert payload['steps'][0]['spec'] == {'name': 'Approval', 'revision': 'A'}
+    resolve = AsyncMock(return_value={'name': 'Approval', 'revision': 'A', 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    asyncio.run(catalog._check_catalog_references(entity, payload))
+    assert resolve.await_args.args[1:] == (spec_entity, {'name': 'Approval', 'revision': 'A'})
     fields['Steps'][0]['@odata.type'] = '#modeling.UnknownStepChanges'
     with pytest.raises(ValueError, match='OData'):
-        catalog._body('BusinessProcessWorkflows', fields, contract, require_fields=True)
+        catalog._body(entity, fields, contract, require_fields=True)
 
 
 def test_business_process_details_use_collection_identity_and_expansion(monkeypatch):

@@ -7,6 +7,8 @@ from core.http_client import request
 from core.modeling_payload import normalize_modeling_payload
 from tools import mcp, modeling_maintenance as native
 from tools import business_modeling as business
+from tools import change_management as change
+from tools import quality_catalog as quality_modeling
 from tools.modeling_details import _has_next_link, raw_json
 from tools.process_context import ReadContext
 from tools.production_reporting import container_state, identifier
@@ -35,24 +37,27 @@ IdentityCatalog = Literal['SetupAccesses', 'Employees', 'EmployeeGroups', 'Roles
 ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReference | WorkInstructionEntity
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
                   | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog | ApprovalCatalog
+                  | quality_modeling.CodeGroup | quality_modeling.ProcessTemplate | change.Configuration
                   | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 DelegationReasonEntity = Literal['DelegationReasonCodes']
-WritableCatalogEntity = ExtendedEntity | IdentityCatalog | DelegationReasonEntity
+WritableCatalogEntity = ExtendedEntity | IdentityCatalog | DelegationReasonEntity | quality_modeling.Dictionary
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
-CatalogEntity = MaintenanceEntity | ExtendedEntity | IdentityCatalog | DelegationReasonEntity
-DetailEntity = ExtendedEntity | IdentityCatalog
-BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs']
-CountableEntity = BrowsableEntity | Literal['ReleaseReasons']
+CatalogEntity = MaintenanceEntity | WritableCatalogEntity | quality_modeling.BaseTemplate
+DetailEntity = ExtendedEntity | IdentityCatalog | quality_modeling.BaseTemplate
+BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs'] | quality_modeling.BaseTemplate
+CountableEntity = BrowsableEntity | Literal['ReleaseReasons'] | quality_modeling.Dictionary
 RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents',
                          'ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements',
                          'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists',
                          'Setups', 'DateReqs', 'RecurringDateReqs', 'ThruputReqs', 'PrinterLabelDefinitions',
                          'SchedulingRoutes', 'ERPRoutes', 'BillOfProcesses', 'ProductionProcesses',
-                         'ChecklistTemplates', 'ProcessModelTemplates', business.BusinessRevision]
+                         'ChecklistTemplates', 'ProcessModelTemplates', business.BusinessRevision, change.Revisioned]
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     **business.SERVICES,
+    **change.SERVICES,
+    **quality_modeling.SERVICES,
     'ApprovalSheetTemplates': 'ApprovalSheetTemplateMaint', 'ApprovalDecisionLists': 'ApprovalDecisionListMaint',
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
@@ -103,7 +108,9 @@ APPROVAL_DETAIL_FIELDS = {
     },
     'ApprovalDecisionLists': {'name', 'decisionType', 'includeComments'},
 }
-CHECKED_DEFINITIONS = business.SERVICES.keys() | APPROVAL_COLLECTIONS.keys()
+PROCESS_CONFIGURATION = business.SERVICES.keys() | change.SERVICES.keys()
+PROCESS_COLLECTIONS = business.COLLECTIONS | change.COLLECTIONS
+CHECKED_DEFINITIONS = PROCESS_CONFIGURATION | APPROVAL_COLLECTIONS.keys() | quality_modeling.SERVICES.keys()
 IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
 PERSONNEL_ENTITIES = frozenset({'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses', 'ESigRequirements',
                                 'ESigRoleGroups', 'ESigMeanings'})
@@ -131,7 +138,10 @@ PERSONNEL_COLLECTION_SCHEMAS = {
     'defaultForObjectTypes': '',
 }
 PERSONNEL_GROUP_MEMBERS = {'EmployeeGroups': 'Employees', 'ESigRoleGroups': 'Roles'}
-WRITABLE_CATALOG_ENTITIES = frozenset(value for group in get_args(ExtendedEntity | DelegationReasonEntity) for value in get_args(group))
+WRITABLE_CATALOG_ENTITIES = frozenset(
+    value for group in get_args(ExtendedEntity | DelegationReasonEntity | quality_modeling.Dictionary)
+    for value in get_args(group)
+)
 INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
                        'TaskLists': 'Tasks', 'MfgOrderTaskLists': 'Tasks'}
 PROCEDURE_TASK_LIST = {'ElectronicProcedures': 'TaskLists', 'MfgOrderProcedures': 'MfgOrderTaskLists'}
@@ -162,7 +172,7 @@ ORDER_SHIPPING_READBACK_FIELDS = {
     'outputToFile': 'OutputToFile', 'printFile': 'PrintFile', 'encodingType': 'EncodingType',
 }
 QUALITY_TEMPLATES = frozenset({'ChecklistTemplates', 'ResponseSets', 'ProcessModelTemplates', 'ActivityTemplates',
-                               'TriageSpecs'})
+                               'TriageSpecs', *quality_modeling.TEMPLATE_DETAILS})
 QUALITY_RULE_FIELDS = ('onStartRules', 'onCompleteRules', 'onExecuteRules')
 QUALITY_COLLECTION_SCHEMAS = {
     'checklistEntries': 'ChecklistEntryChanges', 'responses': 'ResponseItemChanges',
@@ -170,15 +180,19 @@ QUALITY_COLLECTION_SCHEMAS = {
     'triageSpecDetails': 'TriageSpecDetailChanges', 'businessRules': 'NamedObjectRef',
     'handlers': 'NamedObjectRef', 'parameters': 'BizRuleParameterChanges',
     'prerequisites': 'NamedSubentityRef',
+    'approvalSheets': 'ApprovalSheetChanges', 'approvalEntries': 'ApprovalSheetEntryChanges',
+    'failures': 'FailureDataChanges',
     **{field: 'BusinessRuleDataChanges' for field in QUALITY_RULE_FIELDS},
 }
 QUALITY_STRUCTURAL_DETAILS = {
     'ProcessModelTemplates': ('Organizations',), 'ActivityTemplates': ('Organizations',),
     'TriageSpecs': ('BusinessRules',),
+    **dict.fromkeys(quality_modeling.TEMPLATE_DETAILS, ('Organizations',)),
+    **dict.fromkeys(quality_modeling.GROUP_MEMBERS, quality_modeling.GROUP_DETAILS),
 }
 QUALITY_OBJECT_REFERENCES = {
     'assignee': 'Employees', 'assigneeRole': 'Roles', 'documentSet': 'DocumentSets',
-    'dataCollectionDef': 'DataCollectionDefs',
+    'dataCollectionDef': 'DataCollectionDefs', **quality_modeling.TEMPLATE_REFERENCES,
 }
 QUALITY_READBACK_FIELDS = {
     'description': 'Description', 'notes': 'Notes', 'checklistInstructions': 'ChecklistInstructions',
@@ -251,7 +265,8 @@ PROCESS_OVERRIDE_REFERENCES = {
     'trainingReqGroup': 'TrainingReqGroups',
 }
 DELTA_COLLECTIONS = {
-    **{entity: tuple(fields) for entity, fields in (business.COLLECTIONS | APPROVAL_COLLECTIONS).items()},
+    **{entity: tuple(fields) for entity, fields in
+       (PROCESS_COLLECTIONS | APPROVAL_COLLECTIONS | quality_modeling.COLLECTIONS).items()},
     **{entity: tuple(fields) for entity, fields in IDENTITY_COLLECTIONS.items()},
     'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
     'RecipeLists': ('tasks',), 'TrainingRequirements': ('trainers',),
@@ -287,10 +302,15 @@ for entity in ('ProcessModelTemplates', 'ActivityTemplates'):
             DETAIL_COLLECTIONS[entity][rule] = rule
 DETAIL_COLLECTIONS['ActivityTemplates']['checklist'] = 'Checklist'
 DETAIL_COLLECTIONS.update({
-    entity: {**business.COLLECTIONS.get(entity, {}), **business.SINGLETONS.get(entity, {})}
-    for entity in business.COLLECTIONS.keys() | business.SINGLETONS.keys()
+    entity: {**PROCESS_COLLECTIONS.get(entity, {}), **business.SINGLETONS.get(entity, {})}
+    for entity in PROCESS_COLLECTIONS.keys() | business.SINGLETONS.keys()
 })
 DETAIL_COLLECTIONS.update(APPROVAL_COLLECTIONS)
+DETAIL_COLLECTIONS.update(quality_modeling.TEMPLATE_DETAILS)
+DETAIL_COLLECTIONS.update({
+    entity: {**quality_modeling.GROUP_COLLECTIONS, 'resolvedEntries': 'ResolvedEntries'}
+    for entity in quality_modeling.GROUP_MEMBERS
+})
 ROUTES = {
     'list': ('GET', ''), 'get': ('GET', '/{key}'), 'count': ('GET', '/$count'),
     'selection_values': ('POST', '/RequestSelectionValues'), 'create': ('POST', ''),
@@ -578,6 +598,11 @@ async def _contract(entity, operation, key_format='path'):
     return method, path, op, schemas
 
 
+def _process_write_schemas(entity, schemas):
+    steps = change.STEP_REFERENCES if entity == 'ChangeMgtWorkflows' else None
+    return business.write_schemas(schemas, entity, step_references=steps)
+
+
 def _body(entity, fields, contract, *, require_fields=False):
     method, path, op, schemas = contract
     if require_fields and not fields:
@@ -588,12 +613,12 @@ def _body(entity, fields, contract, *, require_fields=False):
     schema = native.request_body_schema(op, schemas, method, path)
     if entity in QUALITY_TEMPLATES:
         schemas = _quality_schema(schemas)
-    if entity in business.SERVICES:
-        schemas = business.write_schemas(schemas, entity)
+    if entity in PROCESS_CONFIGURATION:
+        schemas = _process_write_schemas(entity, schemas)
     collections = DELTA_COLLECTIONS.get(entity, ())
     allowed_deltas = {collection + '-Expanded' for collection in collections}
     payload = normalize_modeling_payload(entity, fields, schema, schemas, strict=True,
-                                         odata_deltas=bool(collections) or entity in business.SERVICES)
+                                         odata_deltas=bool(collections) or entity in PROCESS_CONFIGURATION)
     if entity == 'DelegationReasonCodes' and set(payload) - {'name', 'description', 'notes'}:
         raise ValueError('委托原因仅维护名称、描述和备注。')
     for key in payload:
@@ -621,6 +646,9 @@ def _body(entity, fields, contract, *, require_fields=False):
         _validate_equipment_fields(entity, payload)
     elif entity in QUALITY_TEMPLATES and not path.endswith('/RequestSelectionValues'):
         _validate_quality_definition(payload, method, schemas)
+    elif entity in quality_modeling.GROUP_MEMBERS and not path.endswith('/RequestSelectionValues'):
+        for field in quality_modeling.GROUP_COLLECTIONS:
+            _validate_catalog_detail_rows(field, payload, method, schema, schemas)
     elif entity in PERSONNEL_ENTITIES and not path.endswith('/RequestSelectionValues'):
         _validate_personnel_definition(entity, payload, method, schemas)
     elif entity in ORDER_SHIPPING_ENTITIES and not path.endswith('/RequestSelectionValues'):
@@ -629,8 +657,8 @@ def _body(entity, fields, contract, *, require_fields=False):
         _validate_order_shipping_fields(entity, payload)
     elif entity in REPAIR_ENTITIES and not path.endswith('/RequestSelectionValues'):
         _validate_repair_fields(entity, payload, method, schema, schemas)
-    elif entity in business.SERVICES and not path.endswith('/RequestSelectionValues'):
-        _validate_business_definition(entity, payload, method, schema, schemas)
+    elif entity in PROCESS_CONFIGURATION and not path.endswith('/RequestSelectionValues'):
+        _validate_process_definition(entity, payload, method, schema, schemas)
     elif entity in APPROVAL_COLLECTIONS and not path.endswith('/RequestSelectionValues'):
         _validate_approval_definition(entity, payload, method, schema, schemas)
     elif entity == 'TrainingReqGroups' and not path.endswith('/RequestSelectionValues'):
@@ -810,8 +838,8 @@ async def _check_approval_references(entity, payload):
                     row[field] = await _resolve_catalog_reference(ctx, recipient, row[field])
 
 
-def _validate_business_definition(entity, payload, method, schema, schemas):
-    operations = (*business.COLLECTIONS.get(entity, ()), *business.NESTED_COLLECTIONS)
+def _validate_process_definition(entity, payload, method, schema, schemas):
+    operations = (*PROCESS_COLLECTIONS.get(entity, ()), *business.NESTED_COLLECTIONS)
     pending = [(payload, schema, method in ('POST', 'PATCH'))]
     while pending:
         data, definition, creating = pending.pop()
@@ -837,24 +865,49 @@ def _validate_business_definition(entity, payload, method, schema, schemas):
                                for row in value if isinstance(row, dict))
         if entity == 'BusinessRules' and 'scope' in data and data['scope'] not in (0, 1):
             raise ValueError('规则 scope 须为 0（全局）或 1（局部）。')
+    if entity == 'CollaboratorTemplates':
+        for row in _catalog_detail_values(payload, 'collaboratorEntries'):
+            if row.get('status') not in (None, 0, 1):
+                raise ValueError('协作者模板条目只接受初始或待处理状态。')
+            if 'sheetLevel' in row and row['sheetLevel'] < 1:
+                raise ValueError('协作者层级须为正整数。')
+            if row.get('duration') is not None and row['duration'] < 0:
+                raise ValueError('协作期限须为非负数。')
+            if row.get('durationUOM') not in (None, 0, 1, 24, 168):
+                raise ValueError('协作期限单位使用小时 1、天 24 或周 168。')
+    if entity == 'PackageCreationTemplates' and payload.get('packageType1') is not None:
+        identifier(payload['packageType1'].get('instanceId'))
 
 
-async def _check_business_references(entity, payload, target):
+async def _check_process_references(entity, payload, target):
     ctx = ReadContext()
     pending = [payload]
+    if entity in change.SERVICES:
+        object_refs = change.OBJECT_REFERENCES.get(entity, {})
+        collections = change.COLLECTION_REFERENCES
+        step_types = change.STEP_REFERENCES if entity == 'ChangeMgtWorkflows' else {}
+    else:
+        object_refs = business.OBJECT_REFERENCES
+        collections = business.COLLECTION_REFERENCES
+        step_types = business.STEP_REFERENCES
     while pending:
         obj = pending.pop()
-        refs = business.OBJECT_REFERENCES
-        if step := business.STEP_REFERENCES.get(obj.get('@odata.type')):
+        refs = object_refs
+        if step := step_types.get(obj.get('@odata.type')):
             refs = {**refs, step[0]: step[1]}
         for key, catalog in refs.items():
             if obj.get(key) is not None:
                 obj[key] = await _resolve_catalog_reference(ctx, catalog, obj[key])
-        for key, catalog in business.COLLECTION_REFERENCES.items():
+        if entity == 'ChangeMgtWorkflows' and (child := obj.get('subWorkflow')) and target:
+            if child.get('instanceId') == target['InstanceID'] or (
+                child.get('useROR') is True and child.get('name') == target['Name']
+            ):
+                raise ValueError('变更管理工作流不能直接引用自身。')
+        for key, catalog in collections.items():
             for ref in _catalog_detail_values(obj, key):
                 ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
         for key, value in obj.items():
-            if key in refs or key.removesuffix('-Expanded') in business.COLLECTION_REFERENCES:
+            if key in refs or key.removesuffix('-Expanded') in collections:
                 continue
             if isinstance(value, dict):
                 pending.append(value)
@@ -885,10 +938,29 @@ def _quality_schema(schemas):
         })
     phase_rules = {key: value for key, value in rule_fields.items() if not key.startswith('onExecuteRules')}
     activity_rules = {key: value for key, value in rule_fields.items() if key.startswith('onExecuteRules')}
+    def nested(field, element):
+        if element not in schemas:
+            return {}
+        return {
+            field + suffix: {'type': 'array', 'items': {'$ref': f'#/components/schemas/{ref}'}}
+            for suffix, ref in (('', element), ('-Expanded', element + 'ExpandedListItem')) if ref in schemas
+        }
+
+    activity = {'autoExecute': {'type': 'boolean', 'nullable': True}, **activity_rules}
+    phase = {**phase_rules, **nested('approvalSheets', 'ApprovalSheetChanges')}
     return {**schemas, 'ProcessObjectChanges': {
         **schemas['ProcessObjectChanges'], 'x-odata-types': {
-            '#modeling.ActivityChanges': {'autoExecute': {'type': 'boolean', 'nullable': True}, **activity_rules},
-            **{f'#modeling.{name}': phase_rules for name in ('PhaseChanges', 'PlanChanges', 'ProcessModelChanges')},
+            '#modeling.ActivityChanges': activity,
+            '#modeling.ActivityInvestigationChanges': {**activity, **nested('failures', 'FailureDataChanges')},
+            '#modeling.ActivityDispositionChanges': {
+                **activity, 'disposition': {'$ref': '#/components/schemas/NamedObjectRef'},
+                'displayConformingQuantity': {'type': 'boolean', 'nullable': True},
+                'reconcileQuantity': {'type': 'boolean', 'nullable': True},
+            },
+            '#modeling.ProcessModelChanges': phase_rules,
+            **{f'#modeling.{name}': phase for name in (
+                'PhaseChanges', 'PlanChanges', 'PhaseDispositionChanges', 'PlanDispositionChanges',
+            )},
         },
     }}
 
@@ -907,6 +979,13 @@ def _validate_quality_definition(payload, method, schemas):
         if obj.get('checklist') is not None:
             pending.append(obj['checklist'])
         pending.extend(_catalog_detail_values(obj, 'details'))
+        for sheet in _catalog_detail_values(obj, 'approvalSheets'):
+            if {'lastApprovalCycle', 'lastApprovalCycleGMT', 'comments'} & sheet.keys():
+                raise ValueError('模板审批表仅维护审批定义。')
+            pending.append(sheet)
+        for entry in _catalog_detail_values(obj, 'approvalEntries'):
+            if entry.keys() - APPROVAL_DETAIL_FIELDS['ApprovalSheetTemplates']:
+                raise ValueError('模板审批条目仅维护审批人、角色、层级、期限及其他定义字段。')
         for field in QUALITY_RULE_FIELDS:
             for rule in _catalog_detail_values(obj, field):
                 if rule.get('scope') is not None and rule['scope'] not in (0, 1):
@@ -1058,8 +1137,8 @@ async def _check_catalog_references(entity, payload, target=None):
     if entity in APPROVAL_COLLECTIONS:
         await _check_approval_references(entity, payload)
         return
-    if entity in business.SERVICES:
-        await _check_business_references(entity, payload, target)
+    if entity in PROCESS_CONFIGURATION:
+        await _check_process_references(entity, payload, target)
         return
     if entity in REPAIR_ENTITIES:
         await _check_repair_references(entity, payload)
@@ -1072,6 +1151,9 @@ async def _check_catalog_references(entity, payload, target=None):
         return
     if entity in QUALITY_TEMPLATES:
         await _check_quality_references(payload)
+        return
+    if entity in quality_modeling.GROUP_MEMBERS or entity in quality_modeling.DICTIONARY_REFERENCES:
+        await _check_quality_dictionary_references(entity, payload, target)
         return
     if entity in EQUIPMENT_ENTITIES:
         await _check_equipment_references(entity, payload, target)
@@ -1341,6 +1423,8 @@ async def _check_quality_references(payload):
                 if row.get(field) is not None:
                     references.append((row, field, catalog))
         pending.extend(_catalog_detail_values(obj, 'details'))
+        for field in ('approvalSheets', 'approvalEntries', 'failures'):
+            pending.extend(_catalog_detail_values(obj, field))
         if obj.get('checklist') is not None:
             pending.append(obj['checklist'])
         for field in QUALITY_RULE_FIELDS:
@@ -1350,6 +1434,27 @@ async def _check_quality_references(payload):
         row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
     for ref, catalog in members:
         ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
+
+
+async def _check_quality_dictionary_references(entity, payload, target):
+    ctx = ReadContext()
+    refs = quality_modeling.DICTIONARY_REFERENCES.get(entity, {})
+    if entity in quality_modeling.GROUP_MEMBERS:
+        member = quality_modeling.GROUP_MEMBERS[entity]
+        refs = {'newEntry': member, 'newGroup': entity}
+        groups = _catalog_detail_values(payload, 'groups')
+        if payload.get('newGroup') is not None:
+            groups.append(payload['newGroup'])
+        if groups:
+            await _check_catalog_hierarchy(ctx, entity, 'Groups', groups,
+                                           payload.get('name') or (target or {}).get('Name'),
+                                           (target or {}).get('InstanceID'))
+        for field, catalog in (('entries', member), ('groups', entity)):
+            for ref in _catalog_detail_values(payload, field):
+                ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
+    for field, catalog in refs.items():
+        if payload.get(field) is not None:
+            payload[field] = await _resolve_catalog_reference(ctx, catalog, payload[field])
 
 
 async def _check_equipment_references(entity, payload, target):
@@ -1567,13 +1672,18 @@ async def _expand_catalog_details(ctx, entity, base, fields, *, collection_read=
     if entity == 'TrainingReqGroups':
         structural.update(TRAINING_GROUP_DETAILS)
     structural.update(business.STRUCTURAL.get(entity, ()))
+    structural.update(change.STRUCTURAL.get(entity, ()))
     singleton = set(business.SINGLETONS.get(entity, {}).values())
     if entity == 'ActivityTemplates':
         singleton.add('Checklist')
+    if entity in quality_modeling.TEMPLATE_DETAILS:
+        singleton.add('Checklist')
     params = {}
-    children = business.EXPAND_CHILDREN if entity in business.SERVICES else {}
-    if entity == 'ActivityTemplates':
+    children = business.EXPAND_CHILDREN if entity in PROCESS_CONFIGURATION else {}
+    if 'Checklist' in singleton:
         children = {'Checklist': 'ChecklistEntries'}
+    if entity in quality_modeling.TEMPLATE_DETAILS:
+        children['ApprovalSheets'] = 'ApprovalEntries'
     if entity == 'JobModels':
         children['Details'] = 'Checklist,ToStages'
     nested = [f'{field}($expand={children[field]})' if field in children else field
@@ -1751,6 +1861,8 @@ async def get_catalog_item(
     """读取目录实体详情。版本化实体须明确名称及版本，或使用真实 InstanceID。include_details 展开已接入的明细，detail_fields 可指定原生明细字段。"""
     try:
         _route(entity, 'get')
+        if entity == 'ProcessObjectTemplates' and instance_id is None:
+            raise ValueError(quality_modeling.BASE_READ_ERROR)
         if entity in CHECKED_DEFINITIONS and entity not in REVISIONED and revision is not None:
             raise ValueError('该实体按名称管理，无版本参数。')
         ref = reference(name, identifier(instance_id) if instance_id is not None else None, revision)
@@ -1773,7 +1885,7 @@ async def get_catalog_item(
             return raw_json({'entity': entity, 'data': data, 'complete': not _has_next_link(data)})
         fields = ()
         if detail_fields is not None or (include_details and
-                                          (entity not in business.SERVICES or entity in DETAIL_COLLECTIONS)):
+                                          (entity not in PROCESS_CONFIGURATION or entity in DETAIL_COLLECTIONS)):
             supported = tuple(DETAIL_COLLECTIONS.get(entity, {}).values())
             if not supported:
                 raise ValueError('该实体当前未提供明细展开。')
@@ -1805,6 +1917,8 @@ async def get_catalog_contract(
             return await native.get_contract(_native_service(entity), operation, keyed, key_format, schema_name)
         method, path, op, schemas = await _contract(entity, operation, key_format)
         out = {'method': method, 'path': path, 'parameters': op.get('parameters', [])}
+        if entity == 'ProcessObjectTemplates':
+            out.update(write_enabled=False, support_note=quality_modeling.BASE_READ_ERROR)
         if operation == 'get' and entity in DETAIL_COLLECTIONS:
             out['detail_fields'] = list(DETAIL_COLLECTIONS[entity].values())
         if operation == 'get' and entity in business.PROCESS_COLLECTION_READS:
@@ -1816,8 +1930,8 @@ async def get_catalog_contract(
         if schema_name:
             if entity in QUALITY_TEMPLATES:
                 schemas = _quality_schema(schemas)
-            if entity in business.SERVICES:
-                schemas = business.write_schemas(schemas, entity)
+            if entity in PROCESS_CONFIGURATION:
+                schemas = _process_write_schemas(entity, schemas)
             out['schema'] = schemas[schema_name]
         elif 'requestBody' in op:
             out['schema'] = native.request_body_schema(op, schemas, method, path)

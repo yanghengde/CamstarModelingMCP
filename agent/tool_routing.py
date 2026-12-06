@@ -11,6 +11,18 @@ BUSINESS_MODELING_TERMS = (
     r"|\bactions\b|action(?:rule|categor(?:y|ie))s?|switchingrules?"
 )
 APPROVAL_MODELING_TERMS = r"审批(?:表)?模板|(?:审批)?决策(?:清单|列表|项)|approvalsheettemplates?|approvaldecisionlists?"
+CHANGE_MODELING_TERMS = (
+    r"变更管理|变更包|变更规范|变更(?:工作流|流程|状态原因)|协作者模板|包创建模板|包类型"
+    r"|changemgt|collaboratortemplates?|packagecreationtemplates?|packagetypes?"
+    r"|changepackage(?:priorit|reason)|changestatusreasons?"
+)
+QUALITY_MODELING_TERMS = (
+    r"质量字典|质量分类|子分类|优先(?:级|等级)|处置(?:代码|定义|模板)|质量解决(?:代码|码)"
+    r"|(?:不合格|ncr)(?:失败|原因|解决|类型)|(?:失效|故障|失败)(?:模式|严重度|严重性|动作类型)"
+    r"|(?:流程对象|质量流程|计划|阶段|调查|处置)模板|(?:processobject|plantemplate|phasetemplate|activitytemplateinvestigation)"
+    r"|subclassifications?|\bclassifications?\b|prioritylevels?|\bdispositions\b|qualityresolutioncodes?"
+    r"|ncr(?:failure(?:code|type)|causecode|resolutioncode)|failure(?:mode|severit|actiontype)"
+)
 
 GROUP_TERMS = {
     "quality": r"事件.{0,30}(?:收到日期|报告日期|收件日期)|date_received|report_date|事件扩展资料|问题描述|召回编号|RMA编号|删除质量事件|检查表.{0,12}(?:挂接|响应|必填)|(?:挂接|绑定).{0,12}检查表|eventdata|updateeventdata|角色替代|角色授权|委托审批|日期委托|转委托|委托原因|delegation(?:task|reason)|delegate(?:date|task)|转派|受委托|决策码|审批|签批|电子签名|approval|(?:创建|新建|开启|重开|分派|提交).{0,20}事件|事件.{0,30}(?:简述|说明|资料|文字|创建|新建|开启|重开|分派|关闭|提交|草稿)|发现区域|updateevent|event (?:text|description|creation)|createevent|openqualityobject|changeowner|reassign|reopen|分流|triage|控制图|控制限|判异|移动极差|weco|xbar|i_mr|质量|全检|破坏性测试|destructive|损失|扣量|scrap|loss|changeqty|挂起|释放|不合格|缺陷|纠正|预防|处置|抽检|抽样|检验|批采样|采样状态|采样计数器|采样频率|采样计划|检验水平|接收数|拒收数|样本量|批量区间|冻结|解冻|隔离|报废|不良|返工|载具.{0,20}(?:数量|成员|范围|容器)|(?:数量|成员|范围|容器).{0,20}载具|carrier|quality|ncr|capa|spc|sampling|sampletest|inspection|sampledatapoint|aql|defect|rework|hold|release",
@@ -19,7 +31,8 @@ GROUP_TERMS = {
                  r"|配方|派工规则|维修(?:代码|工单|模型|阶段|控制)|故障(?:原因码|现象码)|培训(?:要求|计划|记录|组)|过程计时器|recipes?|dispatchrules?|job(?:orders?|models?|stages?|controls?|(?:repair|cause|symptom)codes?)|training(?:requirements?|plans?|records?|reqgroups?)|processtimer|电子作业指导|作业指导(?:建模|模板|程序|维护)|任务清单|工单作业程序|electronicprocedures?|(?:mfgorder)?tasklists?|mfgorderprocedures?"
                  r"|换型配置|保养(?:类别|原因|要求)|载具(?:组|族|状态|主数据)|工装|量具|称重|发运目的地|打印队列|标签定义|排程路线|ERP路线|工序清单|生产过程|检查表模板|响应集|(?:流程模型|活动|分流)模板|员工(?:组|主数据|资料|角色|登录)|维护员工|角色(?:权限|定义|成员|建模)|签名(?:要求|含义|角色组)|\bemployees?\b|现场设置|销售订单|客户主数据|供应商|订单类型|所有者|开工原因|释放原因|releasereasons?|委托原因|delegationreasoncodes?"
                  r"|maintenance(?:classes|reasons)|(?:recurring)?datereqs|thruputreqs|setupaccesses|carrier(?:families|groups|statuscodes|statusreasons)|tool(?:plans|groups|families)|scales|scale(?:groups|families)|shipmentdestination|printqueues|printerlabeldefinitions|schedulingroutes|erproutes|billofprocesses|productionprocesses|checklisttemplates|responsesets|processmodeltemplates|activitytemplates|triagespecs|employeegroups|rolepermissions|esig(?:requirements|meanings|rolegroups)|shopfloorsettings|salesorders|vendors|ordertypes|startreasons"
-                 r"|" + BUSINESS_MODELING_TERMS + r"|" + APPROVAL_MODELING_TERMS),
+                 r"|" + BUSINESS_MODELING_TERMS + r"|" + APPROVAL_MODELING_TERMS + r"|" + QUALITY_MODELING_TERMS
+                 + r"|" + CHANGE_MODELING_TERMS),
     "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
     "spec": r"spec|\bsp[-_][a-z0-9]|allowreprocess|allowoverrides|allowreworkto|规格|工艺|工序|作业指导书|文档|文件下载|作业文件|document|sop",
@@ -31,6 +44,7 @@ GROUP_TERMS = {
     "query": r"query|inquiry|sql|历史|状态|进度|在制|追溯",
     "excel": r"excel|csv|表格|附件|导入|上传",
 }
+GROUP_TERMS['quality'] += r'|' + QUALITY_MODELING_TERMS
 WRITE_TERMS = re.compile(r"保存草稿|补齐|补充资料|正式提交|提交事件|提交草稿|转派|委托给|(?:角色替代|角色授权).{0,20}(?:批准|拒绝|签批)|(?:批准|拒绝|签批).{0,20}(?:角色替代|角色授权)|挂接审批|挂接检查表|挂审批|重提|重新提交审批|发起审批|路由|取消审批|撤回审批|开启|重开|重新分派|分派|reassign|reopen|损失|扣量|报废|scrap|loss|冻结|解冻|关闭|登记|创建|新建|新增|修改|更新|调整|调到|变更|改成|改为|删除|重建|绑定|解绑|升版|导入|启动|开工|移站|过站|进站|出站|返工|不良|投料|补投|确认|继续执行|(?:停止|暂停).{0,8}计时|stoptimer|pausetasktimer|挂起|释放|create|update|delete|patch|start|move|rework|import", re.I)
 # Exact original paragraphs, tagged by the domains whose tools need them.
 # Empty domains are global discovery/safety rules. Keep the full constant for
@@ -95,6 +109,8 @@ ROUTING_SECTIONS = [
     (('material',), "检查表模板、响应集、流程模型模板、活动模板和分流配置，使用目录工具的 ChecklistTemplates、ResponseSets、ProcessModelTemplates、ActivityTemplates 和 TriageSpecs。模板定义先用 get_catalog_contract 核对字段。实际事件分流、执行活动及审批继续由各质量事务处理。"),
     (('material',), "业务流程、活动和规则主数据使用 list_catalog_items、get_catalog_item 和 get_catalog_contract。用实体对应的 BusinessProcessSpecs、BusinessProcessWorkflows、ActivitySpecs 或 ActivityWorkflows 处理业务流程及活动，用 BusinessRules、BusinessRuleHandlers、ScheduledBusinessRules、Actions、ActionRules、ActionCategories、SwitchingRules 维护定义。用 create_catalog_item、update_catalog_item、delete_catalog_item 提交配置，版本化实体用 revise_catalog_item 升版或设为 ROR。生产路线用 Workflows 的现有工具。计划规则的调度字段属于配置，执行和调度状态由 MES 管理。"),
     (('material', 'quality'), "审批模板及决策清单的定义维护使用目录工具，entity 为 ApprovalSheetTemplates 或 ApprovalDecisionLists。先用 get_catalog_contract 查字段，用 get_catalog_item 展开 ApprovalEntries 或 ApprovalDecisions，更新时用对应的 -Expanded 明确增删改项。现有 get_quality_approval_template 用于核对可用于分派的模板、审批人及实际决策配置；挂接、路由和签批继续走各审批事务工具。"),
+    (('material', 'quality'), "质量字典的列表和详情用 list_quality_references、get_quality_reference_details。增删改复用目录工具，先用 get_catalog_contract 查字段。质量代码分组、PlanTemplates、PhaseTemplates、ActivityTemplateInvestigations、PlanTemplateDispositions、PhaseTemplateDispositions 使用目录工具独立查询及维护。分组详情可同时核对直连成员、子组及继承后的 ResolvedEntries。现场 ProcessObjectTemplates 基类型无法列表或计数，按具体模板实体操作。"),
+    (('material',), "变更应用、规范、工作流、协作者和变更包创建模板以及包类型、优先级、原因、状态原因使用现有目录工具。先用 get_catalog_contract 查看字段。ChangeMgtSpecs 和 ChangeMgtWorkflows 需要固定版本身份，升版或设为当前版本用 revise_catalog_item。实际变更包审批需独立事务契约。"),
     (('material',), "员工、员工组、角色、角色权限和电子签名定义，使用目录工具的 Employees、EmployeeGroups、Roles、RolePermissionses、ESigRequirements、ESigRoleGroups 和 ESigMeanings。修改成员和签名明细先核对原 ID、原配置及引用。MES 权限错误如实返回。实际审批和电子签名使用原业务事务。"),
     (('material',), "销售订单、客户、供应商、订单类型、所有者、发运目的地与组和打印配置使用现有目录工具。标签定义可用 revise_catalog_item 升版；维护模板路径或打印队列配置不调用现场发运、打印或补打事务。"),
     (('material',), "培训要求组和现场基础配置分别用 TrainingReqGroups、ShopFloorSettingses、StartReasons 和 ReleaseReasons。培训成员可明确引用固定版本或当前版本，现场默认路线按同一版本语义解析。释放原因列表继续用 list_production_reasons(kind=release)。实际开工、释放和培训记录仍使用原业务工具。"),
@@ -172,7 +188,8 @@ def select_tools(all_tools: list[dict], messages: list[dict]) -> list[dict]:
     approval_decision_submission = re.search(r"^(?:(?:请|帮我|提交|执行)\s*)*(?:批准|拒绝|签批)", current)
     throughput_submission = re.search(r'上报|报工|带吞吐移站|(?:记录|提交|写入|落账|核实|复核).*(?:工时|人时)|(?:工时|人时).*(?:填报|记录|提交|写入|落账|核实|复核)|整单收尾|整单完工|工单完工', current)
     wants_write = bool(WRITE_TERMS.search(current) or task_submission or collection_submission or inspection_submission or triage_submission or event_text_clear or event_draft_save or level_reset or approval_decision_submission or throughput_submission)
-    if re.search(f'{BUSINESS_MODELING_TERMS}|{APPROVAL_MODELING_TERMS}', context) and re.search(
+    modeling_terms = (BUSINESS_MODELING_TERMS, APPROVAL_MODELING_TERMS, QUALITY_MODELING_TERMS, CHANGE_MODELING_TERMS)
+    if re.search('|'.join(modeling_terms), context) and re.search(
         r"维护|设为当前版本|\bset.{0,8}ror\b", current
     ):
         wants_write = True

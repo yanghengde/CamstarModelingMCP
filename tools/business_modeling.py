@@ -80,14 +80,17 @@ NESTED_COLLECTIONS = (
 )
 
 
-def write_schemas(schemas, entity):
+def write_schemas(schemas, entity, step_references=None):
     """Add the deployed EDM's Step subtypes to Swagger's base StepChanges."""
-    if entity not in ('BusinessProcessWorkflows', 'ActivityWorkflows') or 'StepChanges' not in schemas:
+    if step_references is None and entity not in ('BusinessProcessWorkflows', 'ActivityWorkflows'):
+        return schemas
+    if 'StepChanges' not in schemas:
         return schemas
     prefix = '#/components/schemas/'
     revision = {'$ref': prefix + 'RevisionedObjectRef'}
-    variants = {name: {field: revision} for name, (field, _) in STEP_REFERENCES.items()}
-    variants['#modeling.SpecStepChanges']['operation'] = {'$ref': prefix + 'NamedObjectRef'}
+    variants = {name: {field: revision} for name, (field, _) in (step_references or STEP_REFERENCES).items()}
+    if '#modeling.SpecStepChanges' in variants:
+        variants['#modeling.SpecStepChanges']['operation'] = {'$ref': prefix + 'NamedObjectRef'}
     path_types = ('MovePathChanges', 'MovePathSelectorChanges', 'ReworkPathChanges', 'ReworkPathSelectorChanges',
                   'GateChanges', 'StepSchedulingDetailChanges')
     return {**schemas, **{

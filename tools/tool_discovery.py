@@ -44,16 +44,25 @@ def _modeling_overview(entries, registered, group):
             option for branch in schema.get('anyOf', ()) for option in entity_choices(branch)
         }
 
-    tool_names = ('get_catalog_item', 'create_catalog_item', 'update_catalog_item', 'delete_catalog_item')
+    from tools.quality import REFERENCES
+
+    tool_names = ('create_catalog_item', 'update_catalog_item', 'delete_catalog_item')
     if any(name not in registered or name in DISABLED_MODELING_PATCH_TOOLS for name in tool_names):
         return []
     supported = set.intersection(*[
         entity_choices(registered[name].parameters.get('properties', {}).get('entity', {}))
         for name in tool_names
     ])
+    reads = {}
+    if (catalog := registered.get('get_catalog_item')) is not None:
+        reads['get_catalog_item'] = entity_choices(catalog.parameters.get('properties', {}).get('entity', {}))
+    if (quality := registered.get('get_quality_reference_details')) is not None:
+        kinds = entity_choices(quality.parameters.get('properties', {}).get('kind', {}))
+        reads['get_quality_reference_details'] = {REFERENCES[kind][0] for kind in kinds if kind in REFERENCES}
     return [
         {key: entry[key] for key in ('title', 'entities', 'summary', 'limitation') if key in entry}
-        for entry in entries if (group is None or group in entry['groups']) and set(entry['entities']) <= supported
+        for entry in entries if (group is None or group in entry['groups'])
+        and set(entry['entities']) <= supported & reads.get(entry.get('detail_tool', 'get_catalog_item'), set())
     ]
 
 

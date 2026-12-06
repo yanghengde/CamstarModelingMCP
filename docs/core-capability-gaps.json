@@ -5,6 +5,27 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "变更管理与变更包配置",
+      "groups": ["material", "workflow"],
+      "entities": ["ChangeMgtApplications", "ChangeMgtSpecs", "ChangeMgtWorkflows", "CollaboratorTemplates", "PackageCreationTemplates", "PackageTypes", "ChangePackagePriorities", "ChangePackageReasons", "ChangeStatusReasons"],
+      "summary": "目录工具支持 9 类配置的列表、详情、创建、修改和删除。应用可展开通知及提醒，规范可展开角色和规则映射，工作流可展开步骤和路径，模板可展开协作者及目标系统。变更规范和工作流支持升版和设置当前版本。",
+      "limitation": "配置写入待现场验收。实际变更包审批仍需核实独立事务契约。"
+    },
+    {
+      "title": "质量字典",
+      "groups": ["material", "quality"],
+      "entities": ["Classifications", "SubClassifications", "PriorityLevels", "Dispositions", "QualityResolutionCodes", "NCRFailureCodes", "NCRCauseCodes", "NCRResolutionCodes", "NCRFailureTypes", "FailureModes", "FailureSeverities", "FailureActionTypes"],
+      "detail_tool": "get_quality_reference_details",
+      "summary": "质量参考工具提供列表及详情，目录工具提供字段契约、新建、修改和删除。配置写入待现场验收。"
+    },
+    {
+      "title": "质量代码分组与流程模板",
+      "groups": ["material", "quality"],
+      "entities": ["NCRFailureCodeGroups", "NCRCauseCodeGroups", "NCRResolutionCodeGroups", "FailureModeGroups", "FailureActionTypeGroups", "PlanTemplates", "PhaseTemplates", "ActivityTemplateInvestigations", "PlanTemplateDispositions", "PhaseTemplateDispositions"],
+      "summary": "目录工具独立查询和维护分组、计划、阶段、调查及处置模板。支持继承分组、流程明细、审批定义、检查表、规则和调查失效映射中对应实体的字段。",
+      "limitation": "配置写入待现场验收。ProcessObjectTemplates 基类型列表及计数受 MES 2424886 阻塞，维护使用具体模板实体。"
+    },
+    {
       "title": "审批模板与决策清单",
       "groups": ["material", "quality"],
       "entities": ["ApprovalSheetTemplates", "ApprovalDecisionLists"],
