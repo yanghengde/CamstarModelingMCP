@@ -5,6 +5,7 @@ import time
 import uuid
 import hashlib
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -16,6 +17,8 @@ from tools.modeling_details import raw_json
 from core.http_client import request
 from config import CAMSTAR_SHOPFLOOR_BASE_URL
 from tools.container_split_plan import split_snapshot
+from tools import production_reporting as production
+from tools.container_lifecycle import persistent_state, validate_active
 from core.transfer_attempt_lock import attempt_lock, AttemptBusy
 
 PLAN_DB = Path(__file__).resolve().parents[1] / 'data' / 'container_transfer_plans.sqlite3'
@@ -163,6 +166,8 @@ def checked_combine(preview):
         if a is None or b is None or a<requested:
             raise ValueError('数量未知或来源余额不足。')
     close = d.get('closeWhenEmpty')
+    if close is True and quantity(source)==q and quantity(source,'Qty2')!=q2:
+        raise ValueError('主数量将归零、第二数量仍有余额，不能请求空后关闭。')
     if type(close) is not bool or body != {'container':ref(target),'closeWhenEmpty':close,
             'fromContainerDetails':[{'fromContainer':ref(source),'qty':d['qty'],'qty2':d['qty2'],
                                     'combineAllQty':False,'closeWhenEmpty':close}]}:
@@ -199,7 +204,7 @@ def checked_snapshot(preview):
             'children': children, 'ancestors': preview['ancestor_check']['nodes']}
 
 
-def checked_association(preview):
+def checked_association(preview, allow_nested_children=False):
     if preview.get('error') or preview.get('server_echo_verified') is not True:
         raise ValueError('装箱服务回显未验证。')
     parent, children = preview['parent'], preview['relationships']
@@ -223,14 +228,119 @@ def checked_association(preview):
             raise ValueError('当前仅支持无父容器且Active的对象。')
     for child in children:
         node=child['child']
-        if any(r.get('ParentContainerId')==node['id'] for r in node['family']):
-            raise ValueError('本阶段不支持携带已有子容器的多层装箱。')
+        if not allow_nested_children and any(r.get('ParentContainerId')==node['id'] for r in node['family']):
+            raise ValueError('包含已有子容器时，需明确启用 allow_nested_children 并核实完整层级。')
     expected={'container':ref(parent),'childContainers':[ref(c['child']) for c in children]}
     if preview['request_preview']['body']!=expected:
         raise ValueError('装箱请求与明确对象不一致。')
     return {'environment':CAMSTAR_SHOPFLOOR_BASE_URL.rstrip('/'),'operation':'Associate','body':expected,
             'parent':parent,'children':children,'ancestors':preview['ancestor_check']['nodes'],'level_rules':rules,
             'capacity_policy':'未知；不得跳过服务端业务校验，不宣称预先满足容量要求。'}
+
+
+async def nested_association_scope(snap):
+    """Capture the complete active trees on both sides, with a small finite scope."""
+    limit = 8
+    roots = [snap['parent'], *(link['child'] for link in snap['children'])]
+    if len(roots) > limit:
+        raise ValueError('多层装箱涉及的完整活动层级最多8个容器。')
+    queue = [(root['id'], root['container']['Name'], None) for root in roots]
+    seen = {item[0] for item in queue}
+    rows = {}
+    step = None
+    while queue:
+        cid, name, parent_id = queue.pop(0)
+        row = await persistent_state(cid)
+        if row['ContainerName'] != name or (row['ParentContainerId'] or None) != parent_id:
+            raise ValueError('容器名称或原父关系发生变化。')
+        validate_active(row, 'associate')
+        if (production.sql_number(row['CDOTypeId'], '容器类型', integer=True) != 1040
+                or production.sql_boolean(row['isCarrier'], '载具标志')
+                or any(row[k] for k in ('isTrackedCarrierId', 'CarrierId', 'SamplingLotId', 'ActivityWorkflowStatusId'))):
+            raise ValueError('多层装箱限基础活动容器，且无载具、抽样批或活动流程。')
+        current_step = production.identifier(row['WorkflowStepId'])
+        if step is None:
+            step = current_step
+        elif step != current_step:
+            raise ValueError('多层装箱涉及的容器必须处于同一原生工艺步骤。')
+        rows[cid] = row
+        kids = await production.query_rows(
+            'SELECT TOP 9 ContainerId,ContainerName FROM Container '
+            f"WHERE ParentContainerId='{production.identifier(cid)}' AND Status=1 ORDER BY ContainerId"
+        )
+        if len(kids) != production.sql_number(row['ChildCount'], '当前直属子容器数', integer=True):
+            raise ValueError('持久子容器数量与完整活动子容器列表不一致。')
+        for child in kids:
+            key = production.identifier(child['ContainerId'])
+            if key in seen:
+                raise ValueError('装箱范围存在循环、重复或相互包含的子树。')
+            if len(seen) == limit:
+                raise ValueError('多层装箱涉及的完整活动层级最多8个容器。')
+            seen.add(key)
+            queue.append((key, child['ContainerName'], cid))
+    return rows
+
+
+def association_quantities(row):
+    secondary = row['Qty2']
+    if not row['UOM2Id'] and secondary in (None, ''):
+        secondary = 0
+    values = Decimal(str(row['Qty'])), Decimal(str(secondary))
+    if any(not qty.is_finite() or qty < 0 for qty in values):
+        raise ValueError('装箱范围的主数量和第二数量须为有限非负数。')
+    if values[1] and not row['UOM2Id']:
+        raise ValueError('发现未绑定第二单位的非零第二数量。')
+    return values
+
+
+def project_nested_association(snap, rows):
+    parent_id = snap['parent']['id']
+    incoming = {record['child']['id'] for record in snap['children']}
+    parent = rows[parent_id]
+    production.identifier(parent['UOMId'])
+    if parent['UOM2Id']:
+        production.identifier(parent['UOM2Id'])
+    quantities = {}
+    for cid, row in rows.items():
+        if (row['UOMId'], row['UOM2Id'] or None) != (parent['UOMId'], parent['UOM2Id'] or None):
+            raise ValueError('多层装箱须使用一致的主单位和第二单位。')
+        quantities[cid] = association_quantities(row)
+    for cid, row in rows.items():
+        kids = [child for child, data in rows.items() if data['ParentContainerId'] == cid]
+        if any(rows[child]['CurrentStatusId'] != row['CurrentStatusId'] for child in kids):
+            raise ValueError('原有父子容器未共享当前状态，装箱会覆盖未核实的状态。')
+        if kids and quantities[cid] != tuple(sum(quantities[child][idx] for child in kids) for idx in (0, 1)):
+            raise ValueError('原父级主数量或第二数量与直属子容器合计不符。')
+        if cid == parent_id and not kids and any(quantities[cid]):
+            raise ValueError('没有子容器的目标组容器须为双数量归零。')
+    quantities[parent_id] = tuple(quantities[parent_id][idx] + sum(quantities[cid][idx] for cid in incoming)
+                                  for idx in (0, 1))
+    expected = {cid: {'ParentContainerId': parent_id if cid in incoming else row['ParentContainerId'],
+                      'Qty': str(quantities[cid][0]), 'Qty2': str(quantities[cid][1])}
+                for cid, row in rows.items()}
+    for cid in expected:
+        expected[cid]['ChildCount'] = sum(node['ParentContainerId'] == cid for node in expected.values())
+    return expected
+
+
+async def association_plan(args):
+    nested = args.get('allow_nested_children', False)
+    if type(nested) is not bool:
+        raise ValueError('allow_nested_children 须为明确布尔值。')
+    names = {key: args[key] for key in ('parent_container_name', 'child_container_names')}
+    snap = checked_association(json.loads(await preview_container_associate(**names, verify_service=True)), nested)
+    if nested:
+        rows = await nested_association_scope(snap)
+        snap['hierarchy_expected'] = project_nested_association(snap, rows)
+        snap['hierarchy_before'] = rows
+    return snap
+
+
+def involved_containers(snap):
+    nodes = [snap['parent'], *(link['child'] for link in snap['children'])]
+    result = {node['id']: node['container']['Name'] for node in nodes}
+    result.update({cid: row['ContainerName'] for cid, row in snap.get('hierarchy_before', {}).items()})
+    return result
 
 
 def confirmation_summary(plan_id, plan_digest):
@@ -243,7 +353,9 @@ def confirmation_summary(plan_id, plan_digest):
            'Split':'数量拆批：明确新容器名与Qty/Qty2，扣减来源，关闭选项如下；现场执行验收待补。',
            'Associate':'装箱：增加以下父子关系；容量规则由服务端校验，可能拒绝。',
            'Disassociate':'仅解除以下明确子容器关系，不执行全部拆箱：'}[snap['operation']]
-    return label+'\n'+json.dumps(snap['body'],ensure_ascii=False)
+    preview = {'request': snap['body'], 'involved_containers': involved_containers(snap),
+               'hierarchy_expected': snap['hierarchy_expected']} if 'hierarchy_expected' in snap else snap['body']
+    return label+'\n'+json.dumps(preview,ensure_ascii=False)
 
 
 @mcp.tool
@@ -266,20 +378,26 @@ async def prepare_container_split(container_name: str, new_container_name: str, 
 
 
 @mcp.tool
-async def prepare_container_association(parent_container_name: str, child_container_names: list[str]) -> str:
-    """准备单次明确装箱计划，检查Active、无已有父级、叶子子容器、祖先链、双向层级及execute=false回显。容量未知，执行时保留全部服务端规则，不代表业务许可。现场验收待补。"""
+async def prepare_container_association(parent_container_name: str, child_container_names: list[str],
+                                        allow_nested_children: bool = False) -> str:
+    """准备明确装箱计划。allow_nested_children=true 可携带完整活动子树，全部涉及容器最多8个，执行前重核关系。请求只关联指定根容器，容量仍由MES校验。"""
     try:
         args={'parent_container_name':parent_container_name,'child_container_names':child_container_names}
-        preview=json.loads(await preview_container_associate(**args,verify_service=True))
-        snap=checked_association(preview)
+        if allow_nested_children is not False:
+            args['allow_nested_children'] = allow_nested_children
+        snap=await asyncio.wait_for(association_plan(args),60)
         plan_id,plan_digest=uuid.uuid4().hex,digest(snap)
         with db_connect() as db:
             db.execute('INSERT INTO plans VALUES (?,?,?,?,?,?)',(plan_id,plan_digest,
                 json.dumps({'snapshot':snap,'arguments':args},ensure_ascii=False),'ready',time.time(),None))
-        return encode({'plan_id':plan_id,'plan_digest':plan_digest,'state':'ready','request':snap['body'],
-                       'capacity_verified':False,'expires_in_seconds':3600,'note':snap['capacity_policy']})
-    except (ValueError,TypeError,KeyError) as error:
-        return encode({'error':str(error),'executable':False})
+        out={'plan_id':plan_id,'plan_digest':plan_digest,'state':'ready','request':snap['body'],
+             'capacity_verified':False,'expires_in_seconds':3600,'note':snap['capacity_policy']}
+        if 'hierarchy_before' in snap:
+            out['involved_containers'] = involved_containers(snap)
+            out['hierarchy_expected'] = snap['hierarchy_expected']
+        return encode(out)
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,asyncio.TimeoutError) as error:
+        return encode({'error':str(error) or '完整层级读取超时。','executable':False})
 
 
 @mcp.tool
@@ -378,26 +496,26 @@ async def execute_locked_plan(plan_id,plan_digest,operation):
             preview=json.loads(await preview_container_combine(**data['arguments'],verify_service=True))
             refreshed=checked_combine(preview)
         elif operation=='Associate':
-            preview=json.loads(await preview_container_associate(**data['arguments'],verify_service=True))
-            refreshed=checked_association(preview)
+            refreshed=await asyncio.wait_for(association_plan(data['arguments']),60)
         else:
             preview=json.loads(await preview_container_disassociate(**data['arguments'],verify_service=True))
             refreshed=checked_snapshot(preview)
         if digest(refreshed) != plan_digest:
             raise ValueError('容器状态或关系变化，请重新预览。')
-    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as error:
-        return encode({'submitted':False,'error':str(error)})
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,asyncio.TimeoutError) as error:
+        return encode({'submitted':False,'error':str(error) or '完整层级读取超时。'})
     snap=data['snapshot']
-    involved={snap['parent']['id'],*[r['child']['id'] for r in snap['children']]}
+    involved=involved_containers(snap)
     reserved={n.casefold() for n in snap.get('reserved_names',[])}
-    used_names={n['container']['Name'].casefold() for n in [snap['parent']]+[r['child'] for r in snap['children']]}
+    used_names={name.casefold() for name in involved.values()}
     with db_connect() as db:
         db.execute('BEGIN IMMEDIATE')
         for existing, in db.execute("SELECT payload FROM plans WHERE state IN ('unknown','in_flight')"):
             other=json.loads(existing)['snapshot']
             other_reserved={n.casefold() for n in other.get('reserved_names',[])}
-            other_names={n['container']['Name'].casefold() for n in [other['parent']]+[r['child'] for r in other['children']]}
-            if other['environment']==snap['environment'] and (involved.intersection({other['parent']['id'],*[r['child']['id'] for r in other['children']]})
+            other_involved=involved_containers(other)
+            other_names={name.casefold() for name in other_involved.values()}
+            if other['environment']==snap['environment'] and (involved.keys() & other_involved.keys()
                     or reserved.intersection(other_reserved|other_names) or used_names.intersection(other_reserved)):
                 return encode({'submitted':False,'error':'涉及容器已有未核实事务，禁止重复提交。'})
         if time.time()-row[3]>3600 or db.execute("UPDATE plans SET state='in_flight' WHERE id=? AND state='ready'",(plan_id,)).rowcount != 1:
@@ -410,9 +528,9 @@ async def execute_locked_plan(plan_id,plan_digest,operation):
     try:
         outcome['response']=await request('POST','/api/'+operation,body=snap['body'],params={'execute':'true'},
                                           base_url=CAMSTAR_SHOPFLOOR_BASE_URL,response_formatter=raw_json)
-        for node in [snap['parent']]+[r['child'] for r in snap['children']]:
-            evidence=json.loads(await get_container_trace(node['container']['Name'],node['id'],section={'Combine':'combines','Split':'splits'}.get(operation,'current_family')))
-            outcome['evidence'].append({'container_id':node['id'],'trace':evidence})
+        for cid, name in involved.items():
+            evidence=json.loads(await get_container_trace(name,cid,section={'Combine':'combines','Split':'splits'}.get(operation,'current_family')))
+            outcome['evidence'].append({'container_id':cid,'trace':evidence})
     except asyncio.CancelledError:
         outcome['interrupted'] = True
         outcome['error'] = '本地任务已取消；服务端结果未知，不允许自动重试。'

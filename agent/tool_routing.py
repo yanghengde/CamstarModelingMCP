@@ -28,6 +28,7 @@ WRITE_TERMS = re.compile(r"保存草稿|补齐|补充资料|正式提交|提交�
 # Empty domains are global discovery/safety rules. Keep the full constant for
 # diagnostics and compatibility; runtime requests use routing_instructions().
 ROUTING_SECTIONS = [
+    (("container",), "整棵活动子树装箱沿用prepare_container_association，明确要求保留已有子容器时才传allow_nested_children=true。核对完整范围、取得父容器及所选子树根，要求同工艺步骤和主/第二单位，最多8个容器。确认页展示原ID及预期父关系、主数量和第二数量；提交后用reconcile_container_transfer_plan只读核对。跨产品、工序或单位合批保持原生限制。"),
     (("container",), "用get_container_auxiliary_history(kind=timers, include_active_timers=true, include_timer_readiness=true)读取当前计时及任务限制。停止明确计时器用prepare_container_auxiliary_action(action=stop_timer)，任务启动的计时器须另给task_instance_id。用户明确要求暂停任务时使用pause_task_timer，须有唯一运行计时器、原任务和暂停原因。并行、签名或培训要求不满足时保留暂停限制，不能自动改成StopTimer。确认后单次执行，并用原生历史及原ID核实。"),
     (("quality",), "给独立Active质量事件首次挂接检查表用prepare_quality_event_checklist_assignment，须明确模板名称和固定版本。关闭已保存且必填完整的检查表事件用prepare_quality_event_closure(allow_completed_checklist=true)。逻辑删除独立未提交Pending草稿用prepare_quality_event_draft_deletion，须核对原事件ID及说明。三项均经系统确认单次提交。召回编号和RMA编号用已有prepare_quality_event_data_update。任意自定义资料、草稿分类和检查表响应写入避免套用这些入口。"),
     (('quality',), '参数原始走势图用get_spc_parameter_trend：先get_container_collection_history(parameter_name=明确参数名)定位原始历史ID/GMT，再按GMT先后选择同参数/定义版本/单位/过程的完整首末区间，最多100点。scope_kind默认container同一容器；仅明确跨容器过程范围时选process，不能为凑连续窗口跨容器补点。不要求基线或控制限，不为画图编造控制配置。值、GMT和未冲销排除记录均保留；存在排除记录不等于已核实当前排除/恢复状态。该趋势无控制限、不判异、不登记、不放行；明确要求控制图/判异时仍用原SPC分析及其独立基线/控制配置门禁。'),

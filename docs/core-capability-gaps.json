@@ -2,7 +2,7 @@
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
   "reviewed_registry_tool_count": 395,
-  "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G15", "G16", "G18", "G20"],
+  "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
       "title": "工艺与作业指导",
@@ -614,8 +614,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "已有受限拆分、合并、装箱/拆箱计划、基础关系和数量核对。",
-      "missing": "多层已有子容器装箱、跨产品/工序/单位合批及复杂双数量场景未形成通用执行能力；不会隐式全部合批。",
+      "current": "支持受限拆分、合批和装拆箱。多层装箱支持最多8个活动容器，要求同工艺步骤及一致主/第二单位，核对整棵子树的原父关系和双数量汇总。",
+      "missing": "多层装箱及双数量汇总待现场写入验收。跨产品或工序的合批受原生校验限制，跨单位合批及其他复杂双数量事务仍未开放。",
       "contracts": [
         "Shopfloor/Split",
         "Shopfloor/Combine",
@@ -625,9 +625,10 @@
       "code": [
         "tools/container_transfers.py",
         "tools/container_transfer_plans.py",
-        "tools/container_split_plan.py"
+        "tools/container_split_plan.py",
+        "tools/container_transfer_reconciliation.py"
       ],
-      "next_step": "按层级、主/第二数量和参与方范围分别验收，不扩大已确认计划。"
+      "next_step": "使用隔离子树验收多层装箱的父子关系、主和第二数量及原生事务历史。跨单位合批另须核实实际原生契约与单位换算。"
     }
   ],
   "catalogs": {

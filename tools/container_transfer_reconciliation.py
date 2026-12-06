@@ -1,7 +1,7 @@
 """Compare current container state with a transfer plan without claiming causality."""
 import asyncio
 import json
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 
 from tools import mcp
 from tools.boms import encode
@@ -22,6 +22,30 @@ def compare_quantities(check, current, original, changes, sign):
         status = 'unknown' if expected is None or expected < 0 or actual is None or not same_unit else 'match' if actual == expected else 'different'
         check['fields'].append({'field': field, 'expected': str(expected) if expected is not None else None,
                                 'actual': str(actual) if actual is not None else None, 'comparison': status})
+
+
+async def compare_nested_hierarchy(snap, checks):
+    for cid, old in snap['hierarchy_before'].items():
+        check = {'container_id': cid, 'container_name': old['ContainerName'], 'fields': []}
+        checks.append(check)
+        try:
+            row = await plans.persistent_state(cid)
+            if row['ContainerName'] != old['ContainerName']:
+                raise ValueError('原容器名称和身份不一致。')
+            expected = snap['hierarchy_expected'][cid]
+            parent = row['ParentContainerId']
+            check['fields'].append({'field': 'ParentContainerId', 'expected': expected['ParentContainerId'],
+                                    'actual': parent,
+                                    'comparison': 'match' if (parent or None)==(expected['ParentContainerId'] or None) else 'different'})
+            child_count = plans.production.sql_number(row['ChildCount'], '当前直属子容器数', integer=True)
+            check['fields'].append({'field': 'ChildCount', 'expected': expected['ChildCount'], 'actual': child_count,
+                                    'comparison': 'match' if child_count==expected['ChildCount'] else 'different'})
+            for key, unit, actual in zip(('Qty', 'Qty2'), ('UOMId', 'UOM2Id'), plans.association_quantities(row)):
+                same = (row[unit] or None)==(old[unit] or None)
+                check['fields'].append({'field': key, 'expected': expected[key], 'actual': str(actual),
+                                        'comparison': 'unknown' if not same else 'match' if actual==Decimal(expected[key]) else 'different'})
+        except (ValueError, TypeError, KeyError, AttributeError, InvalidOperation) as error:
+            check['error'] = str(error)
 
 
 @mcp.tool
@@ -56,6 +80,9 @@ async def reconcile_container_transfer_plan(plan_id: str) -> str:
                     or details[0]['toContainerName'].casefold() == snap['parent']['container']['Name'].casefold()):
                 raise ValueError('仅支持明确单个新名称且扣减来源的拆批计划。')
         async def compare():
+            if snap.get('hierarchy_before'):
+                await compare_nested_hierarchy(snap, out['checks'])
+                return
             nodes=[snap['parent']]+[r['child'] for r in snap['children']]
             if op == 'Split':
                 nodes.append(None)

@@ -59,3 +59,14 @@ def test_new_plan_cannot_bypass(env):
  other=prepare()
  assert not run(p.execute_container_combination(other['plan_id'],other['plan_digest']))['submitted']
  assert req.call_count==1
+
+
+def test_combine_cannot_close_with_remaining_second_quantity(env):
+ data,preview,req=env
+ body=data['request_preview']['body']
+ body['closeWhenEmpty']=True
+ body['fromContainerDetails'][0].update(qty=10,qty2=3,closeWhenEmpty=True)
+ preview.return_value=json.dumps(data)
+ result=run(p.prepare_container_combination('B','A',10,3,close_when_empty=True))
+ assert '第二数量仍有余额' in result['error']
+ req.assert_not_awaited()
