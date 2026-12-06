@@ -104,14 +104,24 @@ async def current_attachments(container, object_type_id):
             or not isinstance(rows, list) or len(rows) > 100):
         raise ValueError('原生附件查询未完整确认目标容器或返回结果。')
     entries = []
+    identities = set()
     for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('附件结果包含无效记录。')
         document = row.get('Document') or row.get('AttachedDocumentInHistory') or {}
-        if row.get('ObjectInstanceID') != cid or p.sql_boolean(row.get('IsDetached'), '附件移除状态'):
+        object_ids = {row[key] for key in ('ObjectInstanceID', 'ObjectInstanceId') if key in row}
+        if object_ids != {cid} or p.sql_boolean(row.get('IsDetached'), '附件移除状态'):
             raise ValueError('附件结果包含其他对象或已移除附件。')
-        entries.append({'document_id': p.identifier(document.get('InstanceId') or document.get('InstanceID')),
-                        'name': document.get('Name') or row.get('DocumentName'),
-                        'revision': document.get('Revision') or row.get('DocumentRevision'),
-                        'use_ror': p.sql_boolean(row.get('UseROR'), '附件当前记录版本标志')})
+        document_id = p.identifier(document.get('InstanceId') or document.get('InstanceID'))
+        name = document.get('Name') or row.get('DocumentName')
+        revision = document.get('Revision') or row.get('DocumentRevision')
+        use_ror = p.sql_boolean(row.get('UseROR'), '附件当前记录版本标志')
+        identity = (document_id, use_ror)
+        if (not isinstance(name, str) or not name.strip() or not isinstance(revision, str) or not revision.strip()
+                or identity in identities):
+            raise ValueError('附件结果缺少文档名称/版本，或包含重复身份。')
+        identities.add(identity)
+        entries.append({'document_id': document_id, 'name': name, 'revision': revision, 'use_ror': use_ror})
     return sorted(entries, key=lambda entry: (entry['document_id'], entry['use_ror']))
 
 

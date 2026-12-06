@@ -158,6 +158,62 @@ def test_attach_requires_absence_and_verifies_native_current_list(monkeypatch, t
     assert asyncio.run(auxiliary.receipt(snap, header))['effect'] == 'mes_document_attached'
 
 
+def test_attachment_round_trip_preserves_unrelated_document(monkeypatch, tmp_path):
+    from tools.production_verification import verify_production_transaction
+
+    monkeypatch.setattr(production, 'PLAN_DB', tmp_path / 'production.sqlite')
+    monkeypatch.setattr(production, 'container_state', AsyncMock(return_value=({'Status': 1}, ID)))
+    monkeypatch.setattr(auxiliary, 'persistent_state', AsyncMock(return_value={'Status': 1, 'CurrentHoldCount': 0, 'CDOTypeId': 2140}))
+    monkeypatch.setattr(auxiliary, 'native_contract', AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(auxiliary, 'normalize_modeling_payload', lambda _service, body, *_args, **_kwargs: body)
+    monkeypatch.setattr(auxiliary, 'named_reference', AsyncMock(return_value=(
+        {'name': 'Guide', 'revision': 'A', 'instanceId': OTHER, 'useROR': False}, {'Status': 1, 'IsFrozen': False},
+    )))
+    original = {'document_id': '3' * 16, 'name': 'Existing guide', 'revision': '1', 'use_ror': False}
+    target = {'document_id': OTHER, 'name': 'Guide', 'revision': 'A', 'use_ror': False}
+    active, headers, details = [original], [], []
+    monkeypatch.setattr(auxiliary, 'current_attachments', AsyncMock(side_effect=lambda *_: list(active)))
+
+    async def submit(method, path, **options):
+        assert method == 'POST'
+        service = path.rsplit('/', 1)[-1]
+        detached = service == 'DetachDocument'
+        if detached:
+            active.remove(target)
+        else:
+            active.insert(0, target)
+        comments = options['body']['comments']
+        index = len(headers) + 4
+        header = {'HistoryMainlineId': str(index) * 16, 'TxnId': str(index + 2) * 16, 'HistoryId': ID,
+                  'ContainerId': ID, 'ContainerName': 'C', 'TxnTypeName': service, 'TxnServiceName': service,
+                  'TxnParentTypeName': None, 'WorkflowStepId': None, 'StepPass': None, 'ReversalStatus': 1,
+                  'Comments': comments}
+        headers.append(header)
+        details.append({**header, 'AttachDocumentHistoryId': str(index + 4) * 16, 'ObjectInstanceId': ID,
+                        'AttachedDocumentId': OTHER, 'DocumentName': 'Guide', 'DocumentRevision': 'A',
+                        'AttachmentType': 3, 'IsDetached': detached, 'UseROR': False})
+        return '{"CompletionMsg":"ack"}'
+
+    async def query(sql):
+        if 'FROM HistoryMainline' in sql:
+            return [row for row in headers if row['Comments'] in sql]
+        if 'FROM AttachDocumentHistory' in sql:
+            return [row for row in details if row['HistoryMainlineId'] in sql]
+        return []
+
+    http = AsyncMock(side_effect=submit)
+    monkeypatch.setattr(production, 'request', http)
+    monkeypatch.setattr(production, 'query_rows', query)
+    for action, effect in (('attach_document', 'mes_document_attached'), ('detach_document', 'mes_document_detached')):
+        plan = run(auxiliary.prepare_container_auxiliary_action(action, 'C', document_name='Guide', document_revision='A'))
+        keys = {key: plan[key] for key in ('plan_id', 'plan_digest')}
+        assert run(production_station.execute_production_station_transition(**keys))['state'] == 'unknown'
+        verified = run(verify_production_transaction(**keys))
+        assert verified['state'] == 'history_committed', verified
+        assert verified['receipt']['details']['effect'] == effect
+    assert active == [original] and http.await_count == 2
+
+
 def test_pause_receipt_requires_original_task_reason_and_timer_stopped(monkeypatch):
     import pytest
 

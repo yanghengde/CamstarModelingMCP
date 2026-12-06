@@ -105,14 +105,56 @@ async def document_name_matches(names):
     return rows
 
 
+def upload_names(filename):
+    path_segment(filename)
+    if filename.strip() != filename or any(ord(c) < 32 or c in '<>:"|?*' for c in filename):
+        raise ValueError('请提供单个合法文件名。')
+    return tuple(dict.fromkeys((filename, Path(filename).stem)))
+
+
+async def verify_uploaded_document(names, checksum):
+    rows = await document_name_matches(names)
+    if len(rows) != 1 or rows[0].get('Revision') != '1' or not rows[0].get('InstanceID'):
+        raise ValueError('未找到唯一且版本为1的新文档。')
+    readback = json.loads(await read_document_file(rows[0]['Name'], '1'))
+    if (readback.get('complete') is not True or readback.get('sha256') != checksum
+            or readback.get('document', {}).get('InstanceID') != rows[0]['InstanceID']):
+        raise ValueError('文档身份或下载文件SHA256未核实。')
+    return readback['document']
+
+
+@mcp.tool
+async def verify_document_upload(filename: str) -> str:
+    """按原始上传文件名和本地提交日志，只读核对当前MES中的版本1文档及下载SHA256。适用于上传响应丢失；匹配仅证明当前文件内容一致，不重传或清除原提交记录。"""
+    out = {'filename': filename, 'state': 'unverified', 'verified': False,
+           'original_request_attribution_verified': False}
+    try:
+        names = upload_names(filename)
+        aliases = {name.casefold() for name in names}
+        if not UPLOAD_DB.is_file():
+            raise ValueError('当前部署没有该文件的上传日志。')
+        with sqlite3.connect(UPLOAD_DB.resolve().as_uri() + '?mode=ro', uri=True) as journal:
+            checksums = [
+                journal.execute('SELECT sha256 FROM submitted WHERE environment=? AND name=?',
+                                (CAMSTAR_BASE_URL.rstrip('/'), alias)).fetchone()
+                for alias in aliases
+            ]
+        if any(row is None for row in checksums) or len(set(checksums)) != 1:
+            raise ValueError('当前部署没有与原文件名匹配的完整上传日志。')
+        checksum = checksums[0][0]
+        document = await verify_uploaded_document(names, checksum)
+        out.update(state='matching_document_verified', verified=True, document=document, sha256=checksum)
+    except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, httpx.HTTPError) as exc:
+        out['error'] = str(exc) if isinstance(exc, ValueError) else '上传日志或MES文档证据读取失败。'
+    return encode(out)
+
+
 @mcp.tool
 async def create_document_with_file(filename: str, content_base64: str) -> str:
     """通过正式 CreateDocuments multipart 上传单个文件并创建同名文档，默认版本1。输入为文件名及明确授权的Base64文件内容，解码后最多10MiB；单次提交，按新文档和下载SHA256核实。"""
     out = {'filename': filename, 'submission_state': 'not_submitted', 'verified': False}
     try:
-        path_segment(filename)
-        if filename.strip() != filename or any(ord(c) < 32 or c in '<>:"|?*' for c in filename):
-            raise ValueError('请提供单个合法文件名。')
+        names = upload_names(filename)
         if not isinstance(content_base64, str) or len(content_base64) > ((MAX_BYTES + 2) // 3) * 4:
             raise ValueError('Base64内容超出支持大小。')
         try:
@@ -121,8 +163,7 @@ async def create_document_with_file(filename: str, content_base64: str) -> str:
             raise ValueError('文件内容须为标准Base64。') from exc
         if not content or len(content) > MAX_BYTES:
             raise ValueError('文件大小须为1字节到10MiB。')
-        names = tuple(dict.fromkeys((filename, Path(filename).stem)))
-        aliases = tuple(name.casefold() for name in names)
+        aliases = tuple(dict.fromkeys(name.casefold() for name in names))
         checksum = hashlib.sha256(content).hexdigest()
         environment = CAMSTAR_BASE_URL.rstrip('/')
         with attempt_lock(UPLOAD_DB, 'create-documents'), sqlite3.connect(UPLOAD_DB) as journal:
@@ -146,18 +187,13 @@ async def create_document_with_file(filename: str, content_base64: str) -> str:
                 if not await document_name_matches(names):
                     journal.executemany('DELETE FROM submitted WHERE environment=? AND name=?',
                                         [(environment, alias) for alias in aliases])
-                    out.update(submission_state='rejected', error='MES 上传目录不存在。')
+                    out.update(submission_state='rejected', blocker='mes_upload_directory_missing',
+                               error='MES 上传目录不存在。')
                     return encode(out)
             if response.status_code != 200:
                 raise ValueError('上传回执未成功确认，请核对同名文档。')
-            rows = await document_name_matches(names)
-            if len(rows) != 1 or rows[0].get('Revision') != '1' or not rows[0].get('InstanceID'):
-                raise ValueError('未找到唯一且版本为1的新文档。')
-            readback = json.loads(await read_document_file(rows[0]['Name'], '1'))
-            if (readback.get('complete') is not True or readback.get('sha256') != checksum
-                    or readback.get('document', {}).get('InstanceID') != rows[0]['InstanceID']):
-                raise ValueError('文档身份或下载文件SHA256未核实。')
-            out.update(submission_state='verified_created', verified=True, document=readback['document'])
+            document = await verify_uploaded_document(names, checksum)
+            out.update(submission_state='verified_created', verified=True, document=document)
     except (ValueError, TypeError, KeyError, AttemptBusy, OSError, sqlite3.Error, httpx.HTTPError) as exc:
         out['error'] = ('上传或核实请求未能完成，请按原名称核实。' if isinstance(exc, httpx.HTTPError) else str(exc))
     return encode(out)

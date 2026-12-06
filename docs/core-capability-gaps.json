@@ -1,7 +1,7 @@
 {
   "scope": "核心生产、质量及建模的人工审阅清单，覆盖本表所列的业务能力。",
   "implementation_reviewed_on": "2026-12-05",
-  "reviewed_registry_tool_count": 394,
+  "reviewed_registry_tool_count": 395,
   "recently_reviewed_gap_ids": ["G04", "G05", "G13", "G15", "G16", "G18", "G20"],
   "modeling_overview": [
     {
@@ -473,8 +473,8 @@
       ],
       "status": "partial",
       "priority": "P2",
-      "current": "支持Spec文档关联、下载、文档建模及文件上传。容器可查询当前有效附件及历史，准备挂接或移除既有的固定版本文档。",
-      "missing": "挂接和移除待非空现场写入验收。当前限明确容器和固定版本的文档。上传仍受已知MES上传目录缺失影响。",
+      "current": "支持Spec文档关联、文档/文档集建模、上传、下载及按原提交日志核验下载SHA256。容器固定版本附件支持挂接、移除及原生历史核验，已完成非空附件的离线往返测试。",
+      "missing": "当前MES上传隔离样本返回HTTP 400通用服务端错误，按名称回查无记录。旧环境曾明确报告上传目录缺失，本环境根因待服务端日志核对。挂接及移除待非空现场写入验收。",
       "contracts": [
         "Modeling/Documents",
         "Modeling/DocumentSets",
@@ -487,7 +487,7 @@
         "tools/catalog_modeling.py",
         "tools/container_auxiliary.py"
       ],
-      "next_step": "隔离样本验收挂接与移除，核对有效附件及事务历史。修复上传目录后验收文件上传。"
+      "next_step": "核对当前MES的CreateDocuments服务端日志。取得可下载的固定版本测试文档后，完成隔离容器挂接、移除与历史验收。"
     },
     {
       "id": "G17",

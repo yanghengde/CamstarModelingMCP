@@ -36,7 +36,7 @@
 | 用料需求与投料 | 查询产品/BOM 需求和历史。模式 5 支持受控退料、替换与退料后按净需求补投。模式 2 支持单来源扣减投料 | 新增退换及退料后补投待实际写入验收。模式 2 限首次完整需求，模式 1/3/4、带来源的退换及分配物料未接入 |
 | 设备主数据与生产事务 | 创建设备和修改主数据；启停明确的维护要求；执行设置、状态模型 Up/Down 转换、主副数量吞吐及普通设备采集；查询实际状态和历史 | 五项核心能力已完成限定现场验收；日期维护要求启停已验收，周期/吞吐触发规则待验收。分组设备采集执行门禁关闭，维修保养任务闭环未接入 |
 | 数据采集配置与执行 | 维护普通/分组采集定义、点、类型、单位、限值和采样数；升版/删除定义，绑定或解绑指定 Spec；校验普通值和分组样本、提交单次计划并核对历史 | 采集配置维护及完整提交链仍有非空现场验收待补；生产人工工时落账有独立验收，不能据此推断全部采集类型已验收 |
-| 作业文档 | 查询 Spec 关联文档和文档集，并按受限路径下载正式文件 | 文档/文档集维护及现场附件上传、挂接/移除尚未接入 |
+| 作业文档 | 查询 Spec 关联文档和文档集，维护文档主数据，上传、下载及核验文件。容器附件支持固定版本挂接和移除计划 | 当前 MES 上传返回 HTTP 400，服务端原因待查。附件挂接和移除待非空现场验收 |
 
 主要能力入口：`get_product_process`、`get_workflow_structure`、`preview_workflow_import`、`prepare_bom_change`、`prepare_component_issue`、`prepare_resource_setup`、`prepare_data_collection_definition`。详见[建模工具台](docs/modeling-workbench.md)、[BOM 维护](docs/bom-maintenance.md)、[设备维护](docs/resource-maintenance.md)、[采集工具链](docs/collection-workflow-tools.md)。
 
