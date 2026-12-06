@@ -49,6 +49,16 @@ TRAINING_STATUS_TERMS = (
     r"|trainingrecordstatuses|orderstatuses|mfgordertaskstatuses"
 )
 RECORD_CONTRACT_TERMS = r"trainingrecordmaint|delegationtaskmaint|培训记录.{0,10}契约|日期委托.{0,10}契约"
+QUERY_REPORT_TERMS = (
+    r"用户查询(?:定义|组)|在线查询(?:配置|定义)|引用反查配置|历史视图|报表(?:模板|映射|配置)"
+    r"|userqueries|userquerygroups?|onlinequerysetups?|whereusedconfigs?|historyviews?|reporttemplates?|reportmappingconfigs?"
+)
+FACILITY_CATALOG_TERMS = (
+    r"物理位置|班组|(?:远程|跨站|数据传输|维护|创建|查询)站点|站点(?:目录|配置)|(?:现场|维护|创建|查询)终端|终端(?:配置|目录)"
+    r"|通知目标|邮件通知|电子邮件通知|监管机构|法规机构|法规报告(?:类型|映射)|主数据目录"
+    r"|physicalpositions?|\bsites\b|\bteams\b|\bterminals?\b|notificationtargets?|emailnotifications?"
+    r"|regulatoryagenc(?:y|ies)|regulatoryreporttypes?|masterdatacatalogs?"
+)
 
 GROUP_TERMS = {
     "quality": r"事件.{0,30}(?:收到日期|报告日期|收件日期)|date_received|report_date|事件扩展资料|问题描述|召回编号|RMA编号|删除质量事件|检查表.{0,12}(?:挂接|响应|必填)|(?:挂接|绑定).{0,12}检查表|eventdata|updateeventdata|角色替代|角色授权|委托审批|日期委托|转委托|委托原因|delegation(?:task|reason)|delegate(?:date|task)|转派|受委托|决策码|审批|签批|电子签名|approval|(?:创建|新建|开启|重开|分派|提交).{0,20}事件|事件.{0,30}(?:简述|说明|资料|文字|创建|新建|开启|重开|分派|关闭|提交|草稿)|发现区域|updateevent|event (?:text|description|creation)|createevent|openqualityobject|changeowner|reassign|reopen|分流|triage|控制图|控制限|判异|移动极差|weco|xbar|i_mr|质量|全检|破坏性测试|destructive|损失|扣量|scrap|loss|changeqty|挂起|释放|不合格|缺陷|纠正|预防|处置|抽检|抽样|检验|批采样|采样状态|采样计数器|采样频率|采样计划|检验水平|接收数|拒收数|样本量|批量区间|冻结|解冻|隔离|报废|不良|返工|载具.{0,20}(?:数量|成员|范围|容器)|(?:数量|成员|范围|容器).{0,20}载具|carrier|quality|ncr|capa|spc|sampling|sampletest|inspection|sampledatapoint|aql|defect|rework|hold|release",
@@ -61,7 +71,7 @@ GROUP_TERMS = {
                  + r"|" + CHANGE_MODELING_TERMS + r"|" + SPC_MODELING_TERMS + r"|" + SITE_POLICY_TERMS
                  + r"|" + PRODUCTION_REASON_TERMS + r"|" + EQUIPMENT_STATUS_TERMS
                  + r"|" + MAINTENANCE_ASSIGNMENT_TERMS + r"|" + TRAINING_STATUS_TERMS
-                 + r"|" + RECORD_CONTRACT_TERMS),
+                 + r"|" + RECORD_CONTRACT_TERMS + r"|" + QUERY_REPORT_TERMS + r"|" + FACILITY_CATALOG_TERMS),
     "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
     "spec": r"spec|\bsp[-_][a-z0-9]|allowreprocess|allowoverrides|allowreworkto|规格|工艺|工序|作业指导书|文档|文件下载|作业文件|document|sop",
@@ -228,7 +238,7 @@ def select_tools(all_tools: list[dict], messages: list[dict]) -> list[dict]:
     wants_write = bool(WRITE_TERMS.search(current) or task_submission or collection_submission or inspection_submission or triage_submission or event_text_clear or event_draft_save or level_reset or approval_decision_submission or throughput_submission)
     modeling_terms = (BUSINESS_MODELING_TERMS, APPROVAL_MODELING_TERMS, QUALITY_MODELING_TERMS,
                       CHANGE_MODELING_TERMS, SPC_MODELING_TERMS, SITE_POLICY_TERMS, PRODUCTION_REASON_TERMS,
-                      EQUIPMENT_STATUS_TERMS, TRAINING_STATUS_TERMS)
+                      EQUIPMENT_STATUS_TERMS, TRAINING_STATUS_TERMS, QUERY_REPORT_TERMS, FACILITY_CATALOG_TERMS)
     if re.search('|'.join(modeling_terms), context) and re.search(
         r"维护|设为当前版本|\bset.{0,8}ror\b", current
     ):

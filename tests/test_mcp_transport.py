@@ -3,6 +3,8 @@
 from fastapi.testclient import TestClient
 from mcp.types import LATEST_PROTOCOL_VERSION
 from tools.catalog_modeling import EQUIPMENT_ENTITIES, ORDER_SHIPPING_ENTITIES, PERSONNEL_ENTITIES, QUALITY_TEMPLATES, REPAIR_ENTITIES
+from tools.facility_catalog import SERVICES as FACILITY_SERVICES
+from tools.query_report_catalog import SERVICES as QUERY_REPORT_SERVICES
 
 import web.app as app_module
 
@@ -100,8 +102,17 @@ def test_streamable_http_auth_initialize_list_and_call(monkeypatch):
                 supported |= REPAIR_ENTITIES
                 if name != "list_catalog_items":
                     supported.add("ReleaseReasons")
+                if name in ("create_catalog_item", "update_catalog_item", "delete_catalog_item"):
+                    supported.discard("ProcessObjectTemplates")
             assert all(f"'{entity}'" in entity_schema for entity in supported)
         assert "'ReleaseReasons'" in str(listed_tools["count_catalog_items"]["properties"]["entity"])
+        for name in ("list_catalog_items", "count_catalog_items", "get_catalog_item", "get_catalog_contract",
+                     "request_catalog_selection_values", "create_catalog_item", "update_catalog_item", "delete_catalog_item"):
+            entity_schema = str(listed_tools[name]["properties"]["entity"])
+            assert all(f"'{entity}'" in entity_schema for entity in QUERY_REPORT_SERVICES.keys() | FACILITY_SERVICES.keys())
+        revisions = str(listed_tools["revise_catalog_item"]["properties"]["entity"])
+        assert "'ReportTemplates'" in revisions and "'ReportMappingConfigs'" not in revisions
+        assert "execute_user_query" in tool_names
 
         called = client.post(
             "/mcp/",

@@ -42,9 +42,9 @@ CONTROL_NOTE = ('现场 SPCControls 按名列表和计数返回 MES 2424886。�
 PASSWORD_PREFIX = 'CAMSTAR_SPC_CONNECTION_PASSWORD_'
 
 
-def check_secret_alias(alias):
+def check_secret_alias(alias, label='SPC 连接'):
     if not isinstance(alias, str) or not re.fullmatch(r'[A-Z0-9_]{1,64}', alias):
-        raise ValueError('password_secret 须为已配置的 SPC 口令别名，仅使用大写字母、数字和下划线。')
+        raise ValueError(f'password_secret 须为已配置的{label}口令别名，仅使用大写字母、数字和下划线。')
 
 
 def public_connection(data):
@@ -63,33 +63,34 @@ def require_formal_target(entity, name, instance_id=None):
             raise ValueError('原 C6 隔离测试图的显示配置使用 update_spc_test_chart_display。')
 
 
-async def submit_with_password(method, path, body, alias):
-    check_secret_alias(alias)
-    password = os.getenv(PASSWORD_PREFIX + alias)
+async def submit_with_password(method, path, body, alias, *, label='SPC 连接',
+                               password_prefix=PASSWORD_PREFIX, ca_variable='CAMSTAR_SPC_CA_FILE'):
+    check_secret_alias(alias, label)
+    password = os.getenv(password_prefix + alias)
     if not password:
-        raise ValueError('服务进程未配置指定 SPC 口令别名。')
+        raise ValueError(f'服务进程未配置指定的{label}口令别名。')
     base = urlsplit(CAMSTAR_BASE_URL)
     if base.scheme != 'https' or not base.hostname or base.username or base.password or base.query or base.fragment:
-        raise ValueError('提交 SPC 连接口令需要可验证证书的 Modeling HTTPS 地址。')
+        raise ValueError(f'提交{label}口令需要可验证证书的 Modeling HTTPS 地址。')
     try:
-        tls = ssl.create_default_context(cafile=os.getenv('CAMSTAR_SPC_CA_FILE') or None)
+        tls = ssl.create_default_context(cafile=os.getenv(ca_variable) or None)
     except (OSError, ssl.SSLError, ValueError):
-        raise ValueError('SPC 连接的受信任证书配置不可用。') from None
+        raise ValueError(f'{label}的受信任证书配置不可用。') from None
     async with httpx.AsyncClient(verify=tls, timeout=CAMSTAR_TIMEOUT, trust_env=CAMSTAR_TRUST_ENV,
                                  follow_redirects=False) as client:
         try:
             response = await client.request(method, CAMSTAR_BASE_URL.rstrip('/') + path, headers=get_headers(),
                                             json={**body, 'password': password})
         except httpx.HTTPError:
-            return '❌ SPC 连接保存未收到可确认回执。'
+            return f'❌ {label}保存未收到可确认回执。'
     if not response.is_success:
-        return '❌ SPC 连接保存未收到可确认回执。'
+        return f'❌ {label}保存未收到可确认回执。'
     if not response.content.strip():
         return f'✅ {method} succeeded (HTTP {response.status_code}, empty body).'
     try:
         envelope = response.json()
     except ValueError:
-        return '❌ SPC 连接保存回执无法识别。'
+        return f'❌ {label}保存回执无法识别。'
     return '{}' if isinstance(envelope, dict) and not (envelope.get('error') or envelope.get('ErrorCode')) else (
-        '❌ SPC 连接保存回执无法识别。'
+        f'❌ {label}保存回执无法识别。'
     )

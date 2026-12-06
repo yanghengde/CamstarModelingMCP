@@ -5,6 +5,20 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "现场及合规配置",
+      "groups": ["material", "resource", "quality"],
+      "entities": ["PhysicalPositions", "Sites", "Teams", "Terminals", "NotificationTargets", "EMailNotifications", "RegulatoryAgencies", "RegulatoryReportTypes", "MasterDataCatalogs"],
+      "summary": "目录工具维护现场位置、站点、班组、终端界面配置、通知目标与邮件配置、监管报告映射与时限，以及主数据目录的变更流程控制标志。",
+      "limitation": "现场配置写入待验收。站点口令使用服务端别名。通知发送、监管报告提交和主数据流程执行走各自的业务事务。"
+    },
+    {
+      "title": "查询、追溯与报表配置",
+      "groups": ["material", "query"],
+      "entities": ["UserQueries", "UserQueryGroups", "OnlineQuerySetups", "WhereUsedConfigs", "HistoryViews", "ReportTemplates", "ReportMappingConfigs"],
+      "summary": "目录工具查询和维护查询参数、查询组、反查明细、历史视图主线与显示字段、报表模板及映射。报表模板支持升版和设为当前版本。",
+      "limitation": "配置写入待现场验收。写入查询文本使用单条只读 SELECT。报表模板仅维护文件元数据，映射中的报表模板字段保留原生字符串。已保存查询由 execute_user_query 执行。"
+    },
+    {
       "title": "培训与状态字典",
       "groups": ["material", "resource", "mfgorder"],
       "entities": ["TrainingRecordStatuses", "OrderStatuses", "MfgOrderTaskStatuses"],

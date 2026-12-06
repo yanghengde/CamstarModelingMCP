@@ -9,7 +9,9 @@ from tools import mcp, modeling_maintenance as native
 from tools import business_modeling as business
 from tools import change_management as change
 from tools import equipment_status_catalog as equipment_status
+from tools import facility_catalog as facility
 from tools import quality_catalog as quality_modeling
+from tools import query_report_catalog as query_report
 from tools import site_policy_catalog as site_policy
 from tools import spc_modeling as spc
 from tools import training_status_catalog as training_status
@@ -43,7 +45,7 @@ ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReferen
                   | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog | ApprovalCatalog
                   | quality_modeling.CodeGroup | quality_modeling.ProcessTemplate | change.Configuration
                   | spc.Configuration | site_policy.Policies | site_policy.ReasonGroups | equipment_status.Configuration
-                  | training_status.Configuration
+                  | training_status.Configuration | query_report.Configuration | facility.Configuration
                   | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 DelegationReasonEntity = Literal['DelegationReasonCodes']
@@ -65,7 +67,8 @@ RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'Resour
                          'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists',
                          'Setups', 'DateReqs', 'RecurringDateReqs', 'ThruputReqs', 'PrinterLabelDefinitions',
                          'SchedulingRoutes', 'ERPRoutes', 'BillOfProcesses', 'ProductionProcesses',
-                         'ChecklistTemplates', 'ProcessModelTemplates', business.BusinessRevision, change.Revisioned]
+                         'ChecklistTemplates', 'ProcessModelTemplates', 'ReportTemplates',
+                         business.BusinessRevision, change.Revisioned]
 CatalogOperation = Literal['list', 'get', 'count', 'selection_values', 'create', 'update', 'delete', 'revise']
 EntityService = {
     **business.SERVICES,
@@ -75,6 +78,8 @@ EntityService = {
     **site_policy.SERVICES,
     **equipment_status.SERVICES,
     **training_status.SERVICES,
+    **query_report.SERVICES,
+    **facility.SERVICES,
     'ApprovalSheetTemplates': 'ApprovalSheetTemplateMaint', 'ApprovalDecisionLists': 'ApprovalDecisionListMaint',
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
@@ -129,7 +134,12 @@ PROCESS_CONFIGURATION = business.SERVICES.keys() | change.SERVICES.keys()
 PROCESS_COLLECTIONS = business.COLLECTIONS | change.COLLECTIONS
 CHECKED_DEFINITIONS = (PROCESS_CONFIGURATION | APPROVAL_COLLECTIONS.keys() | quality_modeling.SERVICES.keys()
                        | spc.SERVICES.keys() | site_policy.SERVICES.keys() | equipment_status.SERVICES.keys()
-                       | training_status.SERVICES.keys())
+                       | training_status.SERVICES.keys() | query_report.SERVICES.keys() | facility.SERVICES.keys())
+SCOPED_COLLECTION_READS = business.PROCESS_COLLECTION_READS | {'ReportTemplates'}
+TYPED_CATALOG_ROWS = {
+    **dict.fromkeys(query_report.QUERY_ENTITIES, query_report.query_rows),
+    **dict.fromkeys(facility.NOTIFICATION_TYPES, facility.notification_rows),
+}
 READ_ONLY_NATIVE_CONTRACTS = {
     **{name: (scope, equipment_status.ASSIGNMENT_NOTE) for name, scope in equipment_status.ASSIGNMENT_SCOPES.items()},
     **{name: (scope, training_status.RECORD_ENVELOPES_NOTE + note)
@@ -319,6 +329,9 @@ DELTA_COLLECTIONS = {
     'ResponseSets': ('responses',), 'Customers': ('customerContacts',),
     'JobModels': ('details',), 'JobOrders': ('details', 'technicians'),
     'Vendors': ('vendorItems',), 'OrderTypes': ('issueConditions',),
+    **{entity: tuple(fields) for entity, fields in query_report.COLLECTIONS.items()},
+    **{entity: tuple(fields) for entity, fields in facility.COLLECTIONS.items()},
+    'UserQueryGroups': tuple(site_policy.GROUP_COLLECTIONS),
 }
 DETAIL_COLLECTIONS = {
     entity: {field: field[0].upper() + field[1:] for field in fields if field not in MAINTENANCE_NOTIFICATION_FIELDS}
@@ -341,6 +354,9 @@ DETAIL_COLLECTIONS.update(site_policy.COLLECTIONS)
 DETAIL_COLLECTIONS.update(dict.fromkeys(site_policy.GROUP_MEMBERS, site_policy.GROUP_DETAILS))
 DETAIL_COLLECTIONS.update(dict.fromkeys(equipment_status.GROUP_MEMBERS, site_policy.GROUP_DETAILS))
 DETAIL_COLLECTIONS.update(quality_modeling.TEMPLATE_DETAILS)
+DETAIL_COLLECTIONS['UserQueryGroups'] = site_policy.GROUP_DETAILS
+DETAIL_COLLECTIONS['HistoryViews'].update((query_report.MAINLINE_FIELD,))
+DETAIL_COLLECTIONS['Terminals'] = {'uiPortalProfile': facility.TERMINAL_PROFILE}
 DETAIL_COLLECTIONS.update({
     entity: {**quality_modeling.GROUP_COLLECTIONS, 'resolvedEntries': 'ResolvedEntries'}
     for entity in quality_modeling.GROUP_MEMBERS
@@ -518,8 +534,10 @@ def _catalog_detail_matches(actual, requested):
         if not isinstance(actual, dict):
             return False
         fields = {key.casefold(): value for key, value in actual.items()}
-        return all(key.casefold() in fields and _catalog_detail_matches(fields[key.casefold()], value)
-                   for key, value in requested.items() if key != 'cdoTypeName')
+        return all(key.casefold() in fields and (
+            fields[key.casefold()] == value if key.casefold() == 'uifields'
+            else _catalog_detail_matches(fields[key.casefold()], value)
+        ) for key, value in requested.items() if key != 'cdoTypeName')
     if isinstance(requested, list):
         if not isinstance(actual, list) or len(actual) != len(requested):
             return False
@@ -644,9 +662,9 @@ def _process_write_schemas(entity, schemas):
 def _body(entity, fields, contract, *, require_fields=False, password_secret=None):
     method, path, op, schemas = contract
     if password_secret is not None:
-        if entity != 'SPCConnections':
-            raise ValueError('password_secret 仅用于 SPC 连接。')
-        spc.check_secret_alias(password_secret)
+        if entity not in ('SPCConnections', 'Sites'):
+            raise ValueError('password_secret 适用于 SPC 连接和站点。')
+        spc.check_secret_alias(password_secret, '站点' if entity == 'Sites' else 'SPC 连接')
     if require_fields and not fields and password_secret is None:
         raise ValueError('请提供明确的实体字段。')
     native._check_credentials(fields)
@@ -711,12 +729,18 @@ def _body(entity, fields, contract, *, require_fields=False, password_secret=Non
     elif entity == 'TrainingReqGroups' and not path.endswith('/RequestSelectionValues'):
         for collection in DELTA_COLLECTIONS[entity]:
             _validate_catalog_detail_rows(collection, payload, method, schema, schemas)
+    elif entity in query_report.SERVICES and not path.endswith('/RequestSelectionValues'):
+        _validate_query_report_definition(entity, payload, method, schema, schemas)
+    elif entity in facility.SERVICES and not path.endswith('/RequestSelectionValues'):
+        _validate_facility_definition(entity, payload, method, schema, schemas)
     if require_fields and method in ('POST', 'PATCH'):
         present = {key for key, value in payload.items() if value is not None}
         if password_secret is not None:
             present.add('password')
         elif entity == 'SPCConnections' and 'password' in schema.get('required', ()):
             raise ValueError('新建 SPC 连接须指定 password_secret。')
+        elif entity == 'Sites' and 'password' in schema.get('required', ()):
+            raise ValueError('新建站点须指定 password_secret。')
         for collection in collections:
             alternate = collection + '-Expanded'
             if present & {collection, alternate}:
@@ -1120,9 +1144,80 @@ def _validate_personnel_definition(entity, payload, method, schemas):
             raise ValueError('权限对象的实例 ID 与 objectInstanceIdString 不一致。')
 
 
+def _validate_query_report_definition(entity, payload, method, schema, schemas):
+    for field in DELTA_COLLECTIONS.get(entity, ()):
+        _validate_catalog_detail_rows(field, payload, method, schema, schemas)
+    if entity in query_report.QUERY_TYPES and 'queryText' in payload:
+        from tools.queries import _validate_read_only_query
+        if error := _validate_read_only_query(payload['queryText']):
+            raise ValueError(error.removeprefix('❌ '))
+    if entity == 'UserQueryGroups' and 'entryType' in payload:
+        raise ValueError('查询组成员类型在各成员引用的 cdoTypeName 中设置。')
+    if entity == 'ReportTemplates' and payload.get('uploadFile'):
+        raise ValueError('此入口维护报表文档元数据。文件上传需要已核实的部署文件服务。')
+    if entity == 'ReportMappingConfigs':
+        for field in ('reportMappingConfigFile', 'reportTemplate'):
+            if field in payload:
+                _nonempty(payload[field], field)
+    if entity == 'WhereUsedConfigs':
+        for row in _catalog_detail_values(payload, 'whereUsedConfigDetails'):
+            for field in ('dbTableName', 'objectColumn', 'objectBaseColumn'):
+                if row.get(field) is not None and not query_report.QUALIFIED_IDENTIFIER.fullmatch(row[field]):
+                    raise ValueError(f'{field} 须为数据库标识符。')
+    if entity == 'HistoryViews':
+        if {'historyObjects', 'lookupObject'} & payload.keys():
+            raise ValueError('historyObjects 和 lookupObject 用于历史对象选择。')
+        mainline, _ = query_report.MAINLINE_FIELD
+        if mainline in payload:
+            _validate_history_view_detail(payload[mainline], adding=method == 'POST')
+        for row in payload.get('histViewDtls') or ():
+            _validate_history_view_detail(row, adding=True)
+        for delta in payload.get('histViewDtls-Expanded') or ():
+            if (action := delta.get('listItemAction') or 'change') != 'delete':
+                _validate_history_view_detail(delta.get('value'), adding=action == 'add')
+
+
+def _validate_facility_definition(entity, payload, method, schema, schemas):
+    for field in facility.COLLECTIONS.get(entity, ()):
+        _validate_catalog_detail_rows(field, payload, method, schema, schemas)
+    if entity == 'Sites' and 'url' in payload and not facility.valid_site_url(payload['url']):
+        raise ValueError('url 须为无嵌入式凭据、查询参数或片段的 HTTP(S) 地址。')
+    if entity == 'Terminals' and 'ipAddress' in payload:
+        facility.validate_terminal_address(payload['ipAddress'])
+    if entity == 'EMailNotifications':
+        for field in ('recipient', 'sender', 'eMailProfile'):
+            value = payload.get(field)
+            if isinstance(value, str) and ('\r' in value or '\n' in value):
+                raise ValueError(f'{field} 须为单行配置值。')
+        if 'recipient' in payload:
+            _nonempty(payload['recipient'], 'recipient')
+    if entity == 'RegulatoryAgencies':
+        for row in _catalog_detail_values(payload, 'regulatoryReportMap'):
+            if 'submissionPeriod' in row and (row['submissionPeriod'] is None or row['submissionPeriod'] < 0):
+                raise ValueError('submissionPeriod 须为非负的天数。')
+
+
+def _validate_history_view_detail(row, *, adding):
+    if not isinstance(row, dict) or not row:
+        raise ValueError('历史视图明细须填写配置字段。')
+    if 'uiFields-Expanded' in row:
+        raise ValueError('历史视图内的显示字段请按顺序提供完整 uiFields 数组。')
+    if adding and not {'name', 'uiFields'} <= row.keys():
+        raise ValueError('新增历史视图明细须填写 name 和 uiFields。')
+    if 'name' in row:
+        _nonempty(row['name'], '明细名称')
+    if 'uiFields' in row:
+        if not isinstance(row['uiFields'], list):
+            raise ValueError('uiFields 须为字符串数组。')
+        for field in row['uiFields']:
+            _nonempty(field, '显示字段')
+
+
 def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, *, max_rows=None):
     item_ref = schema.get('properties', {}).get(collection, {}).get('items', {}).get('$ref', '')
     required = set(schemas.get(item_ref.rsplit('/', 1)[-1], {}).get('required', ()))
+    if collection == 'histViewDtls':
+        required.discard('uiFields-Expanded')
     rows = payload.get(collection) or []
     deltas = payload.get(collection + '-Expanded') or []
     if max_rows is not None and len(rows) + len(deltas) > max_rows:
@@ -1229,6 +1324,17 @@ async def bind_modeling_procedures(payload, entity, references):
 
 
 async def _check_catalog_references(entity, payload, target=None):
+    if entity in facility.REFERENCES:
+        ctx = ReadContext()
+        for field, catalog in facility.REFERENCES[entity].items():
+            if payload.get(field) is not None:
+                payload[field] = await _resolve_catalog_reference(ctx, catalog, payload[field])
+        if entity == 'RegulatoryAgencies':
+            for row in _catalog_detail_values(payload, 'regulatoryReportMap'):
+                for field, catalog in facility.REGULATORY_MAP_REFERENCES.items():
+                    if row.get(field) is not None:
+                        row[field] = await _resolve_catalog_reference(ctx, catalog, row[field])
+        return
     if entity in APPROVAL_COLLECTIONS:
         await _check_approval_references(entity, payload)
         return
@@ -1255,6 +1361,13 @@ async def _check_catalog_references(entity, payload, target=None):
         return
     if entity in equipment_status.GROUP_MEMBERS:
         await _check_group_references(ReadContext(), entity, equipment_status.GROUP_MEMBERS[entity], payload, target)
+        return
+    if entity == 'UserQueryGroups':
+        await _check_group_references(ReadContext(), entity, 'UserQueries', payload, target)
+        return
+    if entity == 'ReportTemplates':
+        if payload.get('viewer') is not None:
+            payload['viewer'] = await _resolve_catalog_reference(ReadContext(2), 'DocumentViewers', payload['viewer'])
         return
     if entity == 'ContainerAutoHoldReqs' and payload.get('mfgOrder') is not None:
         payload['mfgOrder'] = await _resolve_catalog_reference(ReadContext(2), 'MfgOrders', payload['mfgOrder'])
@@ -1566,9 +1679,16 @@ async def _check_group_references(ctx, entity, member, payload, target):
     for ref in entries:
         if member == 'Containers':
             await _resolve_container_reference(ctx, ref)
-        else:
-            catalog = equipment_status.status_catalog(member, ref) if entity in equipment_status.GROUP_MEMBERS else member
-            ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
+            continue
+        catalog = member
+        if entity in equipment_status.GROUP_MEMBERS:
+            catalog = equipment_status.status_catalog(member, ref)
+        elif entity == 'UserQueryGroups':
+            catalog = query_report.query_group_member(ref)
+        checked = await _resolve_catalog_reference(ctx, catalog, ref)
+        if entity == 'UserQueryGroups' and catalog == 'SPCQueries':
+            spc.require_formal_target(catalog, checked['name'], checked['instanceId'])
+        ref.update(checked)
 
 
 async def _check_equipment_references(entity, payload, target):
@@ -1709,7 +1829,7 @@ async def _resolve_catalog_reference(ctx, entity, ref):
             raise ValueError(f'{entity} 的当前版本引用须使用 name 和 useROR=true。')
         current_ref = {'Name': name, 'UseROR': True}
         current = (await _read_process_catalog(ctx, entity, current_ref)
-                   if entity in business.PROCESS_COLLECTION_READS else await ctx.resolve(entity, current_ref))
+                   if entity in SCOPED_COLLECTION_READS else await ctx.resolve(entity, current_ref))
         if current.get('IsFrozen') is True:
             raise ValueError(f'{entity} 引用的当前版本已冻结。')
         return ref
@@ -1720,10 +1840,21 @@ async def _resolve_catalog_reference(ctx, entity, ref):
     target = reference(name or '', instance_id, revision)
     if entity in IDENTITY_ENTITIES:
         item = await _identity_record(entity, target, (*IDENTITY_FIELDS, 'IsFrozen'))
+    elif entity in ('DataTransports', 'SMTPTransports'):
+        try:
+            item = await _identity_record(entity, target, (*IDENTITY_FIELDS, 'IsFrozen'))
+        except (ValueError, TypeError, KeyError):
+            raise ValueError(f'未能核实 {entity} 的引用身份。') from None
+    elif entity == 'Sites':
+        item = await _read_site(target)
     elif entity == 'SPCConnections':
         item = await _read_spc_connection(target)
-    elif entity in business.PROCESS_COLLECTION_READS:
+    elif entity in SCOPED_COLLECTION_READS:
         item = await _read_process_catalog(ctx, entity, target)
+    elif entity in TYPED_CATALOG_ROWS:
+        if revision is not None:
+            raise ValueError(f'{entity} 引用按名称管理。')
+        item = await _read_typed_catalog_record(ctx, entity, target)
     else:
         item = await ctx.resolve(entity, target, revisioned=revisioned)
     if item.get('IsFrozen') is True:
@@ -1735,17 +1866,19 @@ async def _resolve_catalog_reference(ctx, entity, ref):
 
 
 async def _find(entity, name, revision=None):
+    if entity in query_report.QUERY_TYPES or entity in facility.NOTIFICATION_TYPES:
+        return await TYPED_CATALOG_ROWS[entity](entity, {'Name': name})
     filters = ["Name eq '" + name.replace("'", "''") + "'"]
     if revision is not None:
         filters.append("Revision eq '" + revision.replace("'", "''") + "'")
     params = {'$top': 2, '$filter': ' and '.join(filters)}
-    if entity in IDENTITY_ENTITIES or entity == 'SPCConnections':
+    if entity in IDENTITY_ENTITIES or entity in ('SPCConnections', 'Sites'):
         params['$select'] = ','.join(IDENTITY_FIELDS)
     try:
         result = await ReadContext(1).get(entity, params=params)
     except ValueError:
-        if entity == 'SPCConnections':
-            raise ValueError('未能核实 SPC 连接目录中的同名对象。') from None
+        if entity in ('SPCConnections', 'Sites'):
+            raise ValueError(f'未能核实 {entity} 目录中的同名对象。') from None
         raise
     rows = result.get('value')
     if not isinstance(rows, list) or any(
@@ -1765,6 +1898,40 @@ async def _read_spc_connection(ref):
         raise ValueError('未能核实 SPC 连接的身份或配置。') from None
 
 
+async def _read_site(ref):
+    try:
+        item = await _identity_record('Sites', ref, facility.SITE_FIELDS)
+    except (ValueError, TypeError, KeyError):
+        raise ValueError('未能核实站点身份或公开配置。') from None
+    if item.get('URL') is not None and not facility.valid_site_url(item['URL']):
+        item.pop('URL')
+    return item
+
+
+async def _read_typed_catalog_record(ctx, entity, ref):
+    rows = await TYPED_CATALOG_ROWS[entity](entity, ref)
+    scope = '查询类型' if entity in query_report.QUERY_ENTITIES else '通知类型'
+    if len(rows) != 1:
+        raise ValueError(f'{entity} 未唯一匹配指定{scope}和身份。')
+    identity = {field: rows[0][field] for field in ('InstanceID', 'Name')}
+    if any(identity[field] != value for field, value in ref.items() if field in identity):
+        raise ValueError(f'{entity} 持久化定义的身份与请求不一致。')
+    data = await ctx.get(entity, identity['InstanceID'])
+    if any(data.get(field) != value for field, value in identity.items()):
+        raise ValueError(f'{entity} 返回的身份与持久化定义不一致。')
+    return data
+
+
+async def _read_update_record(ctx, entity, ref):
+    if entity == 'Sites':
+        return await _read_site(ref)
+    if entity in TYPED_CATALOG_ROWS:
+        return await _read_typed_catalog_record(ctx, entity, ref)
+    if entity == 'ReportTemplates':
+        return await _read_process_catalog(ctx, entity, ref)
+    return await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
+
+
 async def _target(entity, instance_id, name, revision):
     ref = {'InstanceID': identifier(instance_id), 'Name': _nonempty(name, 'expected_name')}
     if entity in REVISIONED:
@@ -1772,7 +1939,7 @@ async def _target(entity, instance_id, name, revision):
     elif entity in CHECKED_DEFINITIONS and revision is not None:
         raise ValueError('该实体按名称管理，无版本参数。')
     row = (await _read_spc_connection(ref) if entity == 'SPCConnections'
-           else await ReadContext(1).resolve(entity, ref, revisioned=entity in REVISIONED))
+           else await _read_update_record(ReadContext(1), entity, ref))
     if entity in spc.SERVICES:
         spc.require_formal_target(entity, row['Name'], row['InstanceID'])
     if row.get('IsFrozen') is True or row.get('InstanceLocked') is True:
@@ -1805,7 +1972,7 @@ async def _expand_catalog_details(ctx, entity, base, fields, *, collection_read=
                   *ORDER_SHIPPING_STRUCTURAL_DETAILS.get(entity, ())}
     if entity == 'TrainingReqGroups':
         structural.update(TRAINING_GROUP_DETAILS)
-    if entity in site_policy.GROUP_MEMBERS:
+    if entity in site_policy.GROUP_MEMBERS or entity == 'UserQueryGroups':
         structural.update(site_policy.GROUP_DETAILS.values())
     if entity in equipment_status.GROUP_MEMBERS:
         structural.update(site_policy.GROUP_DETAILS.values())
@@ -1816,6 +1983,11 @@ async def _expand_catalog_details(ctx, entity, base, fields, *, collection_read=
     structural.update(business.STRUCTURAL.get(entity, ()))
     structural.update(change.STRUCTURAL.get(entity, ()))
     singleton = set(business.SINGLETONS.get(entity, {}).values())
+    if entity == 'HistoryViews':
+        singleton.add(query_report.MAINLINE_FIELD[1])
+    if entity == 'Terminals':
+        structural.add(facility.TERMINAL_PROFILE)
+        singleton.add(facility.TERMINAL_PROFILE)
     if entity == 'ActivityTemplates':
         singleton.add('Checklist')
     if entity in quality_modeling.TEMPLATE_DETAILS:
@@ -1880,15 +2052,21 @@ def _definition_readback_checks(entity, body, after, originals):
 
 async def _submit(entity, method, path, body, *, instance_id=None, name=None, revision=None, originals=None,
                   password_secret=None):
-    response = (await spc.submit_with_password(method, path, body, password_secret) if password_secret is not None
-                else await request(method, path, body=body, response_formatter=raw_json))
+    if entity == 'Sites' and password_secret is not None:
+        response = await spc.submit_with_password(method, path, body, password_secret, label='站点',
+                                                  password_prefix=facility.SITE_PASSWORD_PREFIX,
+                                                  ca_variable=facility.SITE_CA_VARIABLE)
+    elif password_secret is not None:
+        response = await spc.submit_with_password(method, path, body, password_secret)
+    else:
+        response = await request(method, path, body=body, response_formatter=raw_json)
     result = {'entity': entity, 'instance_id': instance_id, 'route': path, 'mes_response': response}
     verifies_revision = entity in WORK_INSTRUCTION_ENTITIES or entity in ROUTING_ENTITIES or (
         entity in MAINTENANCE_ENTITIES or entity in EQUIPMENT_ENTITIES or entity in QUALITY_TEMPLATES
         or entity in ORDER_SHIPPING_ENTITIES or entity in FOUNDATION_ENTITIES or entity in REPAIR_ENTITIES
         or entity in CHECKED_DEFINITIONS
     )
-    if entity in IDENTITY_ENTITIES or entity == 'SPCConnections':
+    if entity in IDENTITY_ENTITIES or entity in ('SPCConnections', 'Sites'):
         result.pop('mes_response')
     if password_secret is not None:
         result['credential_readback_verified'] = False
@@ -1909,7 +2087,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
             result['readback_required'] = True
     try:
         if method == 'DELETE':
-            if entity == 'SPCConnections':
+            if entity in ('SPCConnections', 'Sites'):
                 readback = await request('GET', path, params={'$select': 'InstanceID,Name'}, response_formatter=raw_json)
             else:
                 readback = await request('GET', path, response_formatter=raw_json)
@@ -1931,7 +2109,7 @@ async def _submit(entity, method, path, body, *, instance_id=None, name=None, re
                 connection = await _read_spc_connection(ref)
                 result['readback'] = spc.public_connection(connection)
             else:
-                result['readback'] = await ctx.resolve(entity, ref, revisioned=entity in REVISIONED)
+                result['readback'] = await _read_update_record(ctx, entity, ref)
             if details:
                 result['readback'] = await _expand_catalog_details(ctx, entity, result['readback'], details)
                 result['readback_details_complete'] = not _has_next_link(result['readback'])
@@ -2004,12 +2182,21 @@ async def list_catalog_items(
             raise ValueError('该实体按名称管理，无版本筛选。')
         if entity in IDENTITY_ENTITIES:
             return await _list_configuration(entity, 'rows', name, offset, limit, select=IDENTITY_FIELDS)
-        if entity == 'SPCConnections':
+        if entity in ('SPCConnections', 'Sites'):
             page = await _list_configuration(entity, 'rows', name, offset, limit, select=IDENTITY_FIELDS)
             result = json.loads(page)
             if result.get('warnings') and 'rows' not in result:
-                result['warnings'] = ['未能读取 SPC 连接目录。']
+                result['warnings'] = [f'未能读取 {entity} 目录。']
             return raw_json(result)
+        if entity in query_report.QUERY_TYPES or entity in facility.NOTIFICATION_TYPES:
+            if type(offset) is not int or type(limit) is not int or not 1 <= limit <= 100 or offset < 0:
+                raise ValueError('limit 应为 1..100，offset >= 0。')
+            filters = {'Name': name.strip()} if name.strip() else {}
+            rows = await TYPED_CATALOG_ROWS[entity](entity, filters, offset, limit + 1)
+            more = len(rows) > limit
+            return raw_json({'source': f'Modeling/{entity}', 'rows': rows[:limit], 'offset': offset,
+                             'limit': limit, 'has_more': more, 'next_offset': offset + limit if more else None,
+                             'complete': not more and offset == 0, 'warnings': []})
         return await _list_configuration(entity, 'rows', name, offset, limit, revision=revision)
     except (ValueError, TypeError) as exc:
         return _error(exc)
@@ -2029,6 +2216,10 @@ async def get_catalog_item(
             raise ValueError('该实体按名称管理，无版本参数。')
         ref = reference(name, identifier(instance_id) if instance_id is not None else None, revision)
         ctx = ReadContext(3 if include_details or detail_fields is not None else 2)
+        if entity == 'Sites':
+            if detail_fields is not None and not set(detail_fields) <= set(facility.SITE_FIELDS):
+                raise ValueError('站点详情仅提供身份和公开配置。')
+            return raw_json({'entity': entity, 'data': await _read_site(ref), 'complete': True})
         if entity == 'SPCConnections':
             if detail_fields is not None and not set(detail_fields) <= set(spc.CONNECTION_PUBLIC_FIELDS):
                 raise ValueError('SPC 连接详情仅提供身份、描述、状态和连接字段配置标志。')
@@ -2062,9 +2253,9 @@ async def get_catalog_item(
                       if detail_fields is not None else ((field,) if field else supported))
             if not fields or len(fields) > len(supported) or not set(fields) <= set(supported):
                 raise ValueError('可展开明细为 ' + ', '.join(supported))
-        collection_read = entity in business.PROCESS_COLLECTION_READS
+        collection_read = entity in SCOPED_COLLECTION_READS
         data = (await _read_process_catalog(ctx, entity, ref) if collection_read
-                else await ctx.resolve(entity, ref, revisioned=entity in REVISIONED))
+                else await _read_update_record(ctx, entity, ref))
         if fields:
             data = await _expand_catalog_details(ctx, entity, data, fields, collection_read=collection_read)
         return raw_json({'entity': entity, 'data': data, 'complete': not _has_next_link(data)})
@@ -2106,9 +2297,20 @@ async def get_catalog_contract(
             out['permission_values'] = training_status.TRAINING_PERMISSION
         if operation == 'get' and entity in DETAIL_COLLECTIONS:
             out['detail_fields'] = list(DETAIL_COLLECTIONS[entity].values())
-        if operation == 'get' and entity in business.PROCESS_COLLECTION_READS:
+        if operation == 'get' and entity in SCOPED_COLLECTION_READS:
             out['detail_read_path'] = f'/api/{entity}'
             out['detail_lookup'] = '使用集合的 $filter 精确匹配 InstanceID 或 Name 和 Revision。'
+        if entity in TYPED_CATALOG_ROWS:
+            out['identity_scope'] = '按持久化 CDO 类型校验定义身份。'
+        if entity == 'Sites' and operation in ('create', 'update'):
+            out['password_source'] = '使用 password_secret 选择服务端 CAMSTAR_SITE_PASSWORD_ 前缀的站点口令别名。'
+        if operation in ('create', 'update'):
+            if entity in query_report.QUERY_TYPES:
+                out['query_text_policy'] = '新增或更改 queryText 时使用单条只读 SELECT。'
+            if entity == 'HistoryViews':
+                out['ui_fields_policy'] = '主线和明细中的 uiFields 使用按显示顺序排列的完整字符串数组。'
+            if entity == 'UserQueryGroups':
+                out['entry_types'] = list(query_report.QUERY_REFERENCE_TYPES)
         if operation == 'get' and entity in IDENTITY_ENTITIES:
             out['detail_fields'] = [*IDENTITY_METADATA.values(), *IDENTITY_CONFIGURATION.get(entity, ()),
                                     *IDENTITY_COLLECTIONS.get(entity, {}).values()]
@@ -2144,8 +2346,12 @@ async def get_catalog_contract(
 
 @mcp.tool
 async def count_catalog_items(entity: CountableEntity) -> str:
-    """读取 BOM 或新增目录实体的现场 OData 总数。"""
+    """读取 BOM 或目录实体的现场总数。用户查询和在线查询按实际持久化类型计数。"""
     try:
+        if entity in query_report.QUERY_TYPES:
+            return raw_json(await query_report.count_queries(entity))
+        if entity in facility.NOTIFICATION_TYPES:
+            return raw_json(await facility.count_notifications(entity))
         method, path, _, _ = await _contract(entity, 'count')
         return await request(method, path, response_formatter=raw_json)
     except (ValueError, KeyError, TypeError) as exc:
@@ -2192,6 +2398,8 @@ async def request_catalog_selection_values(
         if entity in ('SPCControls', 'SPCConnections') or entity in READ_ONLY_NATIVE_CONTRACTS:
             raise ValueError('请使用 get_catalog_contract 核对该实体的配置契约。')
         if maintenance:
+            if entity == 'Sites':
+                raise ValueError('站点选择值使用普通目录契约。')
             return await native.invoke(_native_service(entity), 'selection_values', fields,
                                        selection_values_expression=selection_values_expression)
         existing = {'Products': 'request_product_selection_values', 'ProductTypes': 'request_producttype_selection_values',
@@ -2207,6 +2415,12 @@ async def request_catalog_selection_values(
                        for p in op.get('parameters', [])):
                 raise ValueError('现场契约未声明选择值表达式参数。')
             params = {'selectionValuesExpression': selection_values_expression}
+        if entity == 'Sites':
+            result = await request(method, path, body=body, params=params,
+                                   response_formatter=lambda data: raw_json(_project_managed_values(data)))
+            if result.startswith(('❌', 'Error')):
+                raise ValueError('未能读取站点选择值。')
+            return result
         return await request(method, path, body=body, params=params, response_formatter=raw_json)
     except (ValueError, KeyError, TypeError) as exc:
         return _error(exc)
@@ -2214,7 +2428,7 @@ async def request_catalog_selection_values(
 
 @mcp.tool
 async def create_catalog_item(entity: WritableCatalogEntity, fields: dict, password_secret: str | None = None) -> str:
-    """按现场契约创建目录实体。版本化实体须提供版本。创建 SPC 连接时使用服务端 password_secret 别名。"""
+    """按现场契约创建目录实体。版本化实体须提供版本。创建 SPC 连接或站点时使用服务端 password_secret 别名。"""
     try:
         if entity in IDENTITY_ENTITIES:
             _identity_fields(entity, fields, creating=True)
@@ -2233,7 +2447,7 @@ async def create_catalog_item(entity: WritableCatalogEntity, fields: dict, passw
         if entity in IDENTITY_ENTITIES:
             await _check_personnel_references(entity, body)
             return await _submit_managed(entity, method, path, body, {'Name': name})
-        if entity == 'SPCConnections':
+        if entity in ('SPCConnections', 'Sites'):
             return await _submit(entity, method, path, body, name=name, password_secret=password_secret)
         return await _submit(entity, method, path, body, name=name, revision=revision)
     except (ValueError, KeyError, TypeError) as exc:
@@ -2245,11 +2459,11 @@ async def update_catalog_item(
     entity: WritableCatalogEntity, instance_id: str, expected_name: str, fields: dict, expected_revision: str | None = None,
     password_secret: str | None = None,
 ) -> str:
-    """按 ID 和预期名称修改目录并回读。SPC 连接可通过 password_secret 选择服务端口令别名进行轮换。"""
+    """按 ID 和预期名称修改目录并回读。SPC 连接和站点通过 password_secret 选择服务端口令别名进行轮换。"""
     try:
         if entity in IDENTITY_ENTITIES:
             if password_secret is not None:
-                raise ValueError('password_secret 仅用于 SPC 连接。')
+                raise ValueError('password_secret 适用于 SPC 连接和站点。')
             return await _update_identity_item(entity, instance_id, expected_name, fields, expected_revision)
         _require_writable_catalog(entity)
         contract = await _contract(entity, 'update')
@@ -2265,7 +2479,7 @@ async def update_catalog_item(
             if new_name != target['Name'] and await _find(entity, new_name):
                 raise ValueError('新名称已存在。')
         method, path, _, _ = contract
-        if entity == 'SPCConnections':
+        if entity in ('SPCConnections', 'Sites'):
             return await _submit(entity, method, path.format(key=instance_id), body, instance_id=instance_id,
                                  name=body.get('name', expected_name), password_secret=password_secret)
         if entity in CHECKED_DEFINITIONS:

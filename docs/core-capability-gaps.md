@@ -42,6 +42,16 @@ Modeling 586 个分组、Shopfloor 249 个分组、Query 61 个分组；针对�
 | 配方 | `MasterRecipes`、`Recipes`、`RecipeLists` |
 | 派工和维修字典 | `DispatchRules`、`JobRepairCodes` |
 | 培训 | `TrainingRequirements`、`TrainingPlans` |
+| 查询、追溯与报表配置 | `UserQueries`、`UserQueryGroups`、`OnlineQuerySetups`、`WhereUsedConfigs`、`HistoryViews`、`ReportTemplates`、`ReportMappingConfigs` |
+| 现场及合规配置 | `PhysicalPositions`、`Sites`、`Teams`、`Terminals`、`NotificationTargets`、`EMailNotifications`、`RegulatoryAgencies`、`RegulatoryReportTypes`、`MasterDataCatalogs` |
+
+站点创建和口令轮换通过 `password_secret` 传入别名。服务端以 `CAMSTAR_SITE_PASSWORD_<别名>` 读取口令，并通过验证证书的 Modeling HTTPS 提交。使用内部签发证书的部署可通过 `CAMSTAR_SITE_CA_FILE` 指定信任链。
+
+`Terminals` 可展开 `UIPortalProfile`，终端工作站与门户首页引用由 MES 原生校验。`RegulatoryAgencies` 通过 `RegulatoryReportMap` 维护报告类型、报表映射和提交天数。`MasterDataCatalogs` 通过 `MasterDataCatalogDtl` 维护目录明细及变更流程控制标志。通知目标与邮件通知按持久化类型分别定位，通过目录工具保存通知定义。
+
+先用 `get_catalog_contract` 查看当前部署的字段和明细。查询定义按实际持久化类型定位，写入查询文本时使用单条只读 SELECT。运行已保存的 User Query 使用 `execute_user_query`。查询组可维护成员和子组，`include_details` 可查看继承后的 `ResolvedEntries`。
+
+历史视图可维护主线和多条明细，`uiFields` 按显示顺序提交完整数组。报表模板可升版或设为当前版本，文件数据上传需单独验证。报表映射的 `reportTemplate` 和 `reportMappingConfigFile` 使用原生字符串。
 
 `get_employee_training_records` 按员工和固定培训要求版本查询记录。状态字典 `TrainingRecordStatuses`、`OrderStatuses`、`MfgOrderTaskStatuses` 通过目录工具独立维护。培训状态权限现场选择值为 Allow=1、Disallow=2、AllowWithESig=3。
 

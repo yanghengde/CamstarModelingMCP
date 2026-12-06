@@ -68,6 +68,122 @@ def test_catalog_registration_and_routing():
             {'role': 'user', 'content': f'维护 {entity}'},
         ])}
         assert {'get_catalog_contract', 'update_catalog_item'} <= names
+    for entity in catalog.query_report.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item'} <= names
+    for entity in catalog.facility.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item'} <= names
+
+
+def test_site_requires_alias_and_never_returns_password(monkeypatch):
+    schema = {'type': 'object', 'required': ['name', 'url', 'user', 'password'],
+              'properties': {'name': {'type': 'string'}, 'url': {'type': 'string'},
+                             'user': {'type': 'object', 'properties': {'name': {'type': 'string'}}},
+                             'password': {'type': 'string'}}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    create_contract = ('POST', '/api/Sites', op, {})
+    fields = {'name': 'Remote', 'url': 'https://site.example/Modeling', 'user': {'name': 'Operator'}}
+    with pytest.raises(ValueError, match='password_secret'):
+        catalog._body('Sites', fields, create_contract, require_fields=True)
+    with pytest.raises(ValueError, match='口令'):
+        catalog._body('Sites', {**fields, 'password': 'plaintext'}, create_contract, require_fields=True)
+    assert catalog._body('Sites', fields, create_contract, require_fields=True, password_secret='REMOTE') == fields
+
+    row = dict.fromkeys(catalog.facility.SITE_FIELDS)
+    row.update(InstanceID=ID, Name='Remote', URL=fields['url'], Password='write-only-value')
+    reads = AsyncMock(return_value=json.dumps(row))
+    write = AsyncMock(return_value='{"Password":"echoed-password"}')
+    monkeypatch.setattr(process_context, 'request', reads)
+    monkeypatch.setattr(catalog.spc, 'submit_with_password', write)
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/Sites/{key}', op, {})))
+    result = run(catalog.update_catalog_item('Sites', ID, 'Remote', {}, password_secret='REMOTE'))
+    assert result['submission_state'] == 'acknowledged' and not result['credential_readback_verified']
+    assert result['readback']['URL'] == fields['url']
+    assert 'password' not in json.dumps(result).lower()
+    assert 'Password' not in reads.await_args.kwargs['params']['$select']
+    assert write.await_args.kwargs['password_prefix'] == 'CAMSTAR_SITE_PASSWORD_'
+
+
+def test_notification_targets_require_exact_persisted_type_for_delete(monkeypatch):
+    from tools import production_reporting
+
+    rows = AsyncMock(return_value=[])
+    keyed_read = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(production_reporting, 'query_rows', rows)
+    monkeypatch.setattr(catalog.ReadContext, 'get', keyed_read)
+    monkeypatch.setattr(catalog, '_submit', submit)
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('DELETE', '/api/NotificationTargets/{key}', {}, {})))
+
+    result = run(catalog.delete_catalog_item('NotificationTargets', ID, 'Email definition'))
+    assert '指定通知类型' in result['error']
+    assert 'CDOTypeId=6918' in rows.await_args.args[0]
+    assert 'NotificationTargetId=' in rows.await_args.args[0]
+    keyed_read.assert_not_awaited()
+    submit.assert_not_awaited()
+
+
+def test_regulatory_agency_resolves_page_flow_and_map_references(monkeypatch):
+    lookup = AsyncMock(side_effect=lambda ctx, entity, ref: {**ref, 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', lookup)
+    row = {'regulatoryReportType': {'name': 'Incident'}, 'reportMappingConfig': {'name': 'Incident mapping'},
+           'submissionPeriod': 15}
+    body = {'decisionTreePageFlow': {'name': 'Reporting'}, 'regulatoryReportMap-Expanded': [
+        {'listItemAction': 'add', 'value': row},
+    ]}
+    asyncio.run(catalog._check_catalog_references('RegulatoryAgencies', body))
+    assert [call.args[1] for call in lookup.await_args_list] == [
+        'UIPageFlows', 'RegulatoryReportTypes', 'ReportMappingConfigs',
+    ]
+    assert row['reportMappingConfig']['instanceId'] == ID
+
+
+def test_query_definition_does_not_use_inherited_keyed_route_for_wrong_type(monkeypatch):
+    from tools import production_reporting
+
+    rows = AsyncMock(return_value=[])
+    keyed_read = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(production_reporting, 'query_rows', rows)
+    monkeypatch.setattr(catalog.ReadContext, 'get', keyed_read)
+    monkeypatch.setattr(catalog, '_submit', submit)
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('DELETE', '/api/UserQueries/{key}', {}, {})))
+
+    detail = run(catalog.get_catalog_item('OnlineQuerySetups', instance_id=ID))
+    deleted = run(catalog.delete_catalog_item('UserQueries', ID, 'Online definition'))
+    assert '指定查询类型' in detail['error'] and '指定查询类型' in deleted['error']
+    assert 'CDOTypeId=4751422' in rows.await_args_list[0].args[0]
+    assert 'CDOTypeId=7068' in rows.await_args_list[1].args[0]
+    keyed_read.assert_not_awaited()
+    submit.assert_not_awaited()
+
+
+def test_query_definition_validates_new_text_without_touching_existing_query():
+    schema = {'properties': {'queryText': {'type': 'string'}, 'description': {'type': 'string'}},
+              'type': 'object'}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    for entity in catalog.query_report.QUERY_TYPES:
+        contract = ('PUT', f'/api/{entity}/{{key}}', op, {})
+        assert catalog._body(entity, {'Description': 'Updated'}, contract) == {'description': 'Updated'}
+        fields = {'QueryText': 'SELECT ID FROM Sample WHERE ID = @ID'}
+        assert catalog._body(entity, fields, contract) == {'queryText': fields['QueryText']}
+        with pytest.raises(ValueError, match='one SELECT'):
+            catalog._body(entity, {'queryText': 'SELECT 1; UPDATE Sample SET ID = 1'}, contract)
+
+
+def test_history_view_display_fields_keep_order_and_require_create_fields():
+    detail = {'name': 'Primary', 'uiFields': ['Container', 'Status']}
+    catalog._validate_history_view_detail(detail, adding=True)
+    actual = {'Name': 'Primary', 'UIFields': ['Container', 'Status']}
+    assert catalog._catalog_detail_matches(actual, detail)
+    assert not catalog._catalog_detail_matches({**actual, 'UIFields': ['Status', 'Container']}, detail)
+    with pytest.raises(ValueError, match='name 和 uiFields'):
+        catalog._validate_history_view_detail({'name': 'Primary'}, adding=True)
 
 
 def test_training_record_status_permission_matches_native_enum(monkeypatch):
@@ -984,9 +1100,10 @@ def test_date_maintenance_validates_checklist_and_notification_references(monkey
         {'Name': 'PM', 'InstanceID': ID},
         {'Name': 'Parts', 'Revision': 'A', 'InstanceID': ID},
         {'Name': 'Measure', 'Revision': 'A', 'InstanceID': ID},
-        {'Name': 'Notify', 'InstanceID': ID},
     ])
     monkeypatch.setattr(process_context.ReadContext, 'resolve', resolve)
+    typed_lookup = AsyncMock(return_value={'Name': 'Notify', 'InstanceID': ID})
+    monkeypatch.setattr(catalog, '_read_typed_catalog_record', typed_lookup)
     submit = AsyncMock(return_value='{}')
     monkeypatch.setattr(catalog, '_submit', submit)
     checks = [{'checklistId': 'Check1', 'instruction': 'Verify condition',
@@ -998,8 +1115,9 @@ def test_date_maintenance_validates_checklist_and_notification_references(monkey
     run(catalog.create_catalog_item('DateReqs', fields))
     body = submit.await_args.args[3]
     assert [call.args[0] for call in resolve.await_args_list] == [
-        'MaintenanceReasons', 'ResourceBOMs', 'DataCollectionDefs', 'EMailNotifications',
+        'MaintenanceReasons', 'ResourceBOMs', 'DataCollectionDefs',
     ]
+    assert typed_lookup.await_args.args[1:] == ('EMailNotifications', {'Name': 'Notify'})
     assert body['checklist'][0]['dataCollectionDef']['revision'] == 'A'
     assert body['dueEmailTarget-Expanded'][0]['value']['instanceId'] == ID
     assert run(catalog.create_catalog_item('DateReqs', {
