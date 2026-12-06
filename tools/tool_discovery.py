@@ -59,6 +59,8 @@ def _modeling_overview(entries, registered, group):
     if (quality := registered.get('get_quality_reference_details')) is not None:
         kinds = entity_choices(quality.parameters.get('properties', {}).get('kind', {}))
         reads['get_quality_reference_details'] = {REFERENCES[kind][0] for kind in kinds if kind in REFERENCES}
+    if 'get_numbering_rule' in registered:
+        reads['get_numbering_rule'] = {'NumberingRules'}
     return [
         {key: entry[key] for key in ('title', 'entities', 'summary', 'limitation') if key in entry}
         for entry in entries if (group is None or group in entry['groups'])

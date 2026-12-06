@@ -5,6 +5,33 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "容器组与现场策略",
+      "groups": ["material", "container", "reference"],
+      "entities": ["ContainerGroups", "DynamicNumberingRules", "SmartScanRules"],
+      "summary": "目录工具维护容器组、动态编号和扫描规则，可展开组成员、子组、排除项和扫描模式。",
+      "limitation": "配置写入待现场验收。修改已有动态编号保留运行计数。"
+    },
+    {
+      "title": "自动冻结要求与质量原因",
+      "groups": ["material", "quality", "container"],
+      "entities": ["ContainerAutoHoldReqs", "HoldReasons", "LossReasons", "LossReasonGroups"],
+      "detail_tool": "get_quality_reference_details",
+      "summary": "通过现有质量参考工具查询，通过目录工具维护自动冻结匹配条件及冻结、损失原因和损失原因组。配置写入待现场验收。"
+    },
+    {
+      "title": "普通编号规则",
+      "groups": ["material", "reference", "container"],
+      "entities": ["NumberingRules"],
+      "detail_tool": "get_numbering_rule",
+      "summary": "现有编号工具查询，目录工具维护。新建显式指定初值，修改已有规则保留运行计数。"
+    },
+    {
+      "title": "生产与物料原因及分组",
+      "groups": ["material", "reference"],
+      "entities": ["IssueConditions", "IssueReasons", "IssueDifferenceReasons", "RemovalReasons", "ReplaceReasons", "ScrapReasons", "QtyAdjustReasons", "PauseReasons", "ReprintReasons", "ShippingReasons", "QtyAdjustReasonGroups", "PauseReasonGroups", "ShippingReasonGroups"],
+      "summary": "目录工具维护生产原因及数量调整、暂停、发运原因组。生产原因列表沿用 list_production_reasons，配置写入待现场验收。"
+    },
+    {
       "title": "原生 SPC 图定义",
       "groups": ["material", "quality"],
       "entities": ["SPCChartDefs"],

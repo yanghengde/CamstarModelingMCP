@@ -49,13 +49,16 @@ async def list_numbering_rules(
 
 
 @mcp.tool
-async def get_numbering_rule(key: str) -> str:
+async def get_numbering_rule(key: str, include_details: bool = False) -> str:
     """
     Get one Container numbering rule by name or instance ID.
     GET Modeling /api/NumberingRules/{key}
 
     Use this to validate auto_number_rule_name before container_start.
+    Set include_details to expand ExcludeLettersMap.
     """
+    if include_details:
+        return await request("GET", f"/api/NumberingRules/{key}", params={"$expand": "ExcludeLettersMap"})
     return await request("GET", f"/api/NumberingRules/{key}")
 
 

@@ -216,7 +216,7 @@ async def list_quality_references(kind:ReferenceKind,name_contains:str='',offset
 @mcp.tool
 async def get_quality_reference_details(kind:ReferenceKind,name:str='',revision:str='',instance_id:str|None=None,
                                        use_ror:bool=False,include_details:bool=False)->str:
-    """只读质量配置详情。抽检计划/测试需明确版本、ID或显式ROR。spc_chart 可用 include_details 展开图参数、查询参数、可视参数和自定义列。"""
+    """只读质量配置详情。抽检计划/测试需明确版本、ID或显式ROR。include_details 可展开 SPC 图参数及损失原因组直接成员、子组和默认类型。"""
     try:
         entity,revisioned,expand=REFERENCES[kind];ctx=ReadContext(4)
         if kind == 'spc_control':
@@ -229,10 +229,11 @@ async def get_quality_reference_details(kind:ReferenceKind,name:str='',revision:
             ref={'InstanceID':instance_id} if instance_id else {'Name':text(name)}
             if name:ref['Name']=text(name)
         root=await ctx.resolve(entity,ref,revisioned)
-        if kind == 'spc_chart' and include_details:
-            from tools.catalog_modeling import _expand_catalog_details
-            from tools.spc_modeling import COLLECTIONS
-            root = await _expand_catalog_details(ctx, entity, root, tuple(COLLECTIONS[entity].values()))
+        if kind in ('auto_hold', 'loss_reason_group') or kind == 'spc_chart' and include_details:
+            from tools import catalog_modeling
+            fields = (tuple(catalog_modeling.DETAIL_COLLECTIONS[entity].values()) if include_details
+                      else tuple(expand.split(',')))
+            root = await catalog_modeling._expand_catalog_details(ctx, entity, root, fields)
             complete = not _has_next_link(root)
         elif expand:
             expanded=await ctx.get(entity,root['InstanceID'],{'$expand':expand})

@@ -9,6 +9,7 @@ from tools import mcp, modeling_maintenance as native
 from tools import business_modeling as business
 from tools import change_management as change
 from tools import quality_catalog as quality_modeling
+from tools import site_policy_catalog as site_policy
 from tools import spc_modeling as spc
 from tools.modeling_details import _has_next_link, raw_json
 from tools.process_context import ReadContext
@@ -39,16 +40,22 @@ ListedCatalogEntity = (MaterialEntity | ProductionDefinition | ProductionReferen
                   | MaintenanceConfiguration | EquipmentCatalog | ShippingCatalog | RoutingCatalog
                   | QualityConfiguration | OrderCatalog | RepairCatalog | business.BusinessCatalog | ApprovalCatalog
                   | quality_modeling.CodeGroup | quality_modeling.ProcessTemplate | change.Configuration
-                  | spc.Configuration
+                  | spc.Configuration | site_policy.Policies | site_policy.ReasonGroups
                   | Literal['Documents', 'DocumentSets'])
 ExtendedEntity = ListedCatalogEntity | Literal['ReleaseReasons']
 DelegationReasonEntity = Literal['DelegationReasonCodes']
-WritableCatalogEntity = ExtendedEntity | IdentityCatalog | DelegationReasonEntity | quality_modeling.Dictionary | spc.Chart
+WritableCatalogEntity = (
+    ExtendedEntity | IdentityCatalog | DelegationReasonEntity | quality_modeling.Dictionary | spc.Chart
+    | site_policy.ExistingPolicies | site_policy.Reasons | site_policy.ExistingQualityReasons
+)
 MaintenanceEntity = MaterialEntity | Literal['Products', 'ProductTypes', 'BOMs', 'Workflows']
 CatalogEntity = MaintenanceEntity | WritableCatalogEntity | quality_modeling.BaseTemplate | spc.Control
-DetailEntity = ExtendedEntity | IdentityCatalog | quality_modeling.BaseTemplate
+DetailEntity = ExtendedEntity | IdentityCatalog | quality_modeling.BaseTemplate | site_policy.Reasons
 BrowsableEntity = ListedCatalogEntity | IdentityCatalog | Literal['BOMs'] | quality_modeling.BaseTemplate
-CountableEntity = BrowsableEntity | Literal['ReleaseReasons'] | quality_modeling.Dictionary | spc.Chart
+CountableEntity = (
+    BrowsableEntity | Literal['ReleaseReasons', 'ContainerAutoHoldReqs'] | quality_modeling.Dictionary | spc.Chart
+    | site_policy.Reasons | site_policy.ExistingQualityReasons
+)
 RevisionEntity = Literal['Products', 'ResourceMaterialParts', 'ERPBOMs', 'ResourceBOMs', 'Workflows', 'Documents',
                          'ProcessTimers', 'MasterRecipes', 'Recipes', 'RecipeLists', 'TrainingRequirements',
                          'ElectronicProcedures', 'TaskLists', 'MfgOrderProcedures', 'MfgOrderTaskLists',
@@ -61,6 +68,7 @@ EntityService = {
     **change.SERVICES,
     **spc.SERVICES, 'SPCControls': 'SPCControlMaint',
     **quality_modeling.SERVICES,
+    **site_policy.SERVICES,
     'ApprovalSheetTemplates': 'ApprovalSheetTemplateMaint', 'ApprovalDecisionLists': 'ApprovalDecisionListMaint',
     'Products': 'ProductMaint', 'ProductTypes': 'ProductTypeMaint', 'ProductFamilies': 'ProductFamilyMaint',
     'Parts': 'PartMaint', 'PartFamilies': 'PartFamilyMaint', 'ResourceMaterialParts': 'ResourceMaterialPartMaint',
@@ -114,7 +122,7 @@ APPROVAL_DETAIL_FIELDS = {
 PROCESS_CONFIGURATION = business.SERVICES.keys() | change.SERVICES.keys()
 PROCESS_COLLECTIONS = business.COLLECTIONS | change.COLLECTIONS
 CHECKED_DEFINITIONS = (PROCESS_CONFIGURATION | APPROVAL_COLLECTIONS.keys() | quality_modeling.SERVICES.keys()
-                       | spc.SERVICES.keys())
+                       | spc.SERVICES.keys() | site_policy.SERVICES.keys())
 IDENTITY_ENTITIES = frozenset(get_args(IdentityCatalog))
 PERSONNEL_ENTITIES = frozenset({'Employees', 'EmployeeGroups', 'Roles', 'RolePermissionses', 'ESigRequirements',
                                 'ESigRoleGroups', 'ESigMeanings'})
@@ -143,7 +151,10 @@ PERSONNEL_COLLECTION_SCHEMAS = {
 }
 PERSONNEL_GROUP_MEMBERS = {'EmployeeGroups': 'Employees', 'ESigRoleGroups': 'Roles'}
 WRITABLE_CATALOG_ENTITIES = frozenset(
-    value for group in get_args(ExtendedEntity | DelegationReasonEntity | quality_modeling.Dictionary | spc.Chart)
+    value for group in get_args(
+        ExtendedEntity | DelegationReasonEntity | quality_modeling.Dictionary | spc.Chart
+        | site_policy.ExistingPolicies | site_policy.Reasons | site_policy.ExistingQualityReasons
+    )
     for value in get_args(group)
 )
 INSTRUCTION_DETAILS = {'ElectronicProcedures': 'EProcedureDetails', 'MfgOrderProcedures': 'EProcedureDetails',
@@ -270,7 +281,8 @@ PROCESS_OVERRIDE_REFERENCES = {
 }
 DELTA_COLLECTIONS = {
     **{entity: tuple(fields) for entity, fields in
-       (PROCESS_COLLECTIONS | APPROVAL_COLLECTIONS | quality_modeling.COLLECTIONS | spc.COLLECTIONS).items()},
+       (PROCESS_COLLECTIONS | APPROVAL_COLLECTIONS | quality_modeling.COLLECTIONS | spc.COLLECTIONS
+        | site_policy.COLLECTIONS).items()},
     **{entity: tuple(fields) for entity, fields in IDENTITY_COLLECTIONS.items()},
     'DocumentSets': ('documentEntries',), 'MasterRecipes': ('eProcedureDetails',),
     'RecipeLists': ('tasks',), 'TrainingRequirements': ('trainers',),
@@ -311,6 +323,8 @@ DETAIL_COLLECTIONS.update({
 })
 DETAIL_COLLECTIONS.update(APPROVAL_COLLECTIONS)
 DETAIL_COLLECTIONS.update(spc.COLLECTIONS)
+DETAIL_COLLECTIONS.update(site_policy.COLLECTIONS)
+DETAIL_COLLECTIONS.update(dict.fromkeys(site_policy.GROUP_MEMBERS, site_policy.GROUP_DETAILS))
 DETAIL_COLLECTIONS.update(quality_modeling.TEMPLATE_DETAILS)
 DETAIL_COLLECTIONS.update({
     entity: {**quality_modeling.GROUP_COLLECTIONS, 'resolvedEntries': 'ResolvedEntries'}
@@ -570,6 +584,10 @@ def _managed_delta_verified(rows, delta, original):
         return sum(_catalog_detail_matches(row, delta.get('value')) for row in rows) == 1
     if original is None:
         return False
+    if action == 'change' and isinstance(original, (str, int, float)):
+        expected = delta.get('value')
+        return (sum(_catalog_detail_matches(row, expected) for row in rows) == 1
+                and (original == expected or original not in rows))
     identity = original
     if isinstance(original, dict):
         instance_id = _value(original, 'instanceId')
@@ -658,6 +676,8 @@ def _body(entity, fields, contract, *, require_fields=False, password_secret=Non
     elif entity in quality_modeling.GROUP_MEMBERS and not path.endswith('/RequestSelectionValues'):
         for field in quality_modeling.GROUP_COLLECTIONS:
             _validate_catalog_detail_rows(field, payload, method, schema, schemas)
+    elif entity in site_policy.SERVICES and not path.endswith('/RequestSelectionValues'):
+        _validate_site_policy(entity, payload, method, schema, schemas)
     elif entity in PERSONNEL_ENTITIES and not path.endswith('/RequestSelectionValues'):
         _validate_personnel_definition(entity, payload, method, schemas)
     elif entity in ORDER_SHIPPING_ENTITIES and not path.endswith('/RequestSelectionValues'):
@@ -799,6 +819,24 @@ def _validate_equipment_fields(entity, payload):
 def _catalog_detail_values(payload, field):
     return [*(payload.get(field) or ()), *(delta['value'] for delta in payload.get(field + '-Expanded') or ()
                                            if isinstance(delta, dict) and delta.get('value') is not None)]
+
+
+def _validate_site_policy(entity, payload, method, schema, schemas):
+    if entity in site_policy.NUMBERING:
+        runtime = set(site_policy.NUMBERING_RUNTIME)
+        if method == 'PUT':
+            runtime.update(site_policy.NUMBERING_COUNTERS)
+        if invalid := payload.keys() & runtime:
+            raise ValueError('编号规则配置不接受运行计数或分配结果字段 ' + ', '.join(sorted(invalid)) + '。')
+        if 'sequenceLength' in payload and payload['sequenceLength'] < 1:
+            raise ValueError('编号流水长度须为正整数。')
+        if 'numberingRuleType' in payload and payload['numberingRuleType'] not in (0, 1):
+            raise ValueError('编号规则类型使用 0（允许跳号）或 1（不允许跳号）。')
+    for field in site_policy.COLLECTIONS.get(entity, {}):
+        deltas = field + '-Expanded'
+        if deltas in payload and not isinstance(payload[deltas], list):
+            raise ValueError(f'{deltas} 须为数组。')
+        _validate_catalog_detail_rows(field, payload, method, schema, schemas)
 
 
 def _approval_write_fields(entity, method):
@@ -1086,6 +1124,11 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
             raise ValueError(f'{collection} 的 change 须提供变更字段。')
         elif action == 'delete' and delta.get('value') is not None:
             raise ValueError(f'{collection} 的 delete 只接受行定位信息。')
+        if collection in site_policy.AUTO_HOLD_LISTS and action != 'add':
+            if 'key' in delta or type(delta.get('index')) is not int or delta['index'] < 0:
+                raise ValueError(f'{collection} 的字符串条目须按非负索引定位。')
+            if action == 'change':
+                _nonempty(delta.get('value'), collection)
     if collection == 'checklist' and any(
         {'employee', 'txnDate', 'comments'} & row.keys()
         for row in [*additions, *(delta.get('value') for delta in deltas)]
@@ -1094,6 +1137,9 @@ def _validate_catalog_detail_rows(collection, payload, method, schema, schemas, 
         raise ValueError('检查表员工、事务日期及完工备注由 CompleteMaintenance 事务记录。')
     row_names = set()
     for row in additions:
+        if collection in site_policy.AUTO_HOLD_LISTS:
+            _nonempty(row, collection)
+            continue
         if collection in ('defaultForObjectTypes', 'modes') and type(row) is int:
             continue
         if not isinstance(row, dict) or not row:
@@ -1185,6 +1231,12 @@ async def _check_catalog_references(entity, payload, target=None):
         return
     if entity in quality_modeling.GROUP_MEMBERS or entity in quality_modeling.DICTIONARY_REFERENCES:
         await _check_quality_dictionary_references(entity, payload, target)
+        return
+    if entity in site_policy.GROUP_MEMBERS:
+        await _check_group_references(ReadContext(), entity, site_policy.GROUP_MEMBERS[entity], payload, target)
+        return
+    if entity == 'ContainerAutoHoldReqs' and payload.get('mfgOrder') is not None:
+        payload['mfgOrder'] = await _resolve_catalog_reference(ReadContext(2), 'MfgOrders', payload['mfgOrder'])
         return
     if entity in EQUIPMENT_ENTITIES:
         await _check_equipment_references(entity, payload, target)
@@ -1301,7 +1353,7 @@ async def _check_order_shipping_references(entity, payload, target):
         ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
     seen = set()
     for container in containers:
-        await _resolve_sales_order_container(ctx, container)
+        await _resolve_container_reference(ctx, container)
         if container['instanceId'] in seen:
             raise ValueError('同一销售订单提交中的容器不能重复。')
         seen.add(container['instanceId'])
@@ -1337,7 +1389,7 @@ async def _check_customer_primary_contact(ctx, target, deltas):
         raise ValueError('客户已有主要联系人，请在同一次变更中取消原主要联系人。')
 
 
-async def _resolve_sales_order_container(ctx, ref):
+async def _resolve_container_reference(ctx, ref):
     name, instance_id = ref.get('name'), ref.get('instanceId')
     if instance_id is not None:
         identifier(instance_id)
@@ -1348,7 +1400,7 @@ async def _resolve_sales_order_container(ctx, ref):
     if ref.get('level') is not None:
         level = await _resolve_catalog_reference(ctx, 'ContainerLevels', ref['level'])
         if not _catalog_value_matches(state.get('ContainerLevel'), level):
-            raise ValueError('销售订单容器引用的层级与容器当前层级不一致。')
+            raise ValueError('容器引用的层级与容器当前层级不一致。')
         ref['level'] = level
     ref.update(name=name, instanceId=actual_id)
 
@@ -1469,23 +1521,32 @@ async def _check_quality_references(payload):
 
 async def _check_quality_dictionary_references(entity, payload, target):
     ctx = ReadContext()
-    refs = quality_modeling.DICTIONARY_REFERENCES.get(entity, {})
     if entity in quality_modeling.GROUP_MEMBERS:
-        member = quality_modeling.GROUP_MEMBERS[entity]
-        refs = {'newEntry': member, 'newGroup': entity}
-        groups = _catalog_detail_values(payload, 'groups')
-        if payload.get('newGroup') is not None:
-            groups.append(payload['newGroup'])
-        if groups:
-            await _check_catalog_hierarchy(ctx, entity, 'Groups', groups,
-                                           payload.get('name') or (target or {}).get('Name'),
-                                           (target or {}).get('InstanceID'))
-        for field, catalog in (('entries', member), ('groups', entity)):
-            for ref in _catalog_detail_values(payload, field):
-                ref.update(await _resolve_catalog_reference(ctx, catalog, ref))
-    for field, catalog in refs.items():
+        await _check_group_references(ctx, entity, quality_modeling.GROUP_MEMBERS[entity], payload, target)
+        return
+    for field, catalog in quality_modeling.DICTIONARY_REFERENCES.get(entity, {}).items():
         if payload.get(field) is not None:
             payload[field] = await _resolve_catalog_reference(ctx, catalog, payload[field])
+
+
+async def _check_group_references(ctx, entity, member, payload, target):
+    entries = _catalog_detail_values(payload, 'entries')
+    groups = _catalog_detail_values(payload, 'groups')
+    if payload.get('newEntry') is not None:
+        entries.append(payload['newEntry'])
+    if payload.get('newGroup') is not None:
+        groups.append(payload['newGroup'])
+    if groups:
+        await _check_catalog_hierarchy(ctx, entity, 'Groups', groups,
+                                       payload.get('name') or (target or {}).get('Name'),
+                                       (target or {}).get('InstanceID'))
+        for ref in groups:
+            ref.update(await _resolve_catalog_reference(ctx, entity, ref))
+    for ref in entries:
+        if member == 'Containers':
+            await _resolve_container_reference(ctx, ref)
+        else:
+            ref.update(await _resolve_catalog_reference(ctx, member, ref))
 
 
 async def _check_equipment_references(entity, payload, target):
@@ -1719,6 +1780,10 @@ async def _expand_catalog_details(ctx, entity, base, fields, *, collection_read=
                   *ORDER_SHIPPING_STRUCTURAL_DETAILS.get(entity, ())}
     if entity == 'TrainingReqGroups':
         structural.update(TRAINING_GROUP_DETAILS)
+    if entity in site_policy.GROUP_MEMBERS:
+        structural.update(site_policy.GROUP_DETAILS.values())
+    if entity == 'ContainerAutoHoldReqs':
+        structural.update(site_policy.AUTO_HOLD_LISTS.values())
     structural.update(business.STRUCTURAL.get(entity, ()))
     structural.update(change.STRUCTURAL.get(entity, ()))
     singleton = set(business.SINGLETONS.get(entity, {}).values())
@@ -1999,6 +2064,8 @@ async def get_catalog_contract(
             out.update(write_enabled=False, support_note=spc.CONTROL_NOTE)
         if entity == 'SPCConnections' and operation in ('create', 'update'):
             out['password_source'] = '使用目录工具参数 password_secret 选择服务端 SPC 口令别名。'
+        if entity in site_policy.NUMBERING and operation in ('create', 'update'):
+            out['counter_policy'] = '新建须显式提供契约所需初值，修改保留现有流水，分配状态由 MES 维护。'
         if operation == 'get' and entity in DETAIL_COLLECTIONS:
             out['detail_fields'] = list(DETAIL_COLLECTIONS[entity].values())
         if operation == 'get' and entity in business.PROCESS_COLLECTION_READS:

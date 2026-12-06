@@ -8,14 +8,21 @@ REASONS = {
     'hold': 'HoldReasons', 'release': 'ReleaseReasons', 'scrap': 'ScrapReasons',
     'quantity_adjust': 'QtyAdjustReasons', 'rework': 'ReworkReasons',
     'container_defect': 'ContainerDefectReasons',
+    'issue_condition': 'IssueConditions', 'issue': 'IssueReasons', 'issue_difference': 'IssueDifferenceReasons',
+    'removal': 'RemovalReasons', 'replace': 'ReplaceReasons', 'pause': 'PauseReasons',
+    'reprint': 'ReprintReasons', 'shipping': 'ShippingReasons',
 }
+ReasonKind = Literal[
+    'hold', 'release', 'scrap', 'quantity_adjust', 'rework', 'container_defect', 'issue_condition', 'issue',
+    'issue_difference', 'removal', 'replace', 'pause', 'reprint', 'shipping',
+]
 
 
 @mcp.tool
-async def list_production_reasons(kind: Literal['hold', 'release', 'scrap', 'quantity_adjust', 'rework', 'container_defect'],
+async def list_production_reasons(kind: ReasonKind,
                                   top: int = 30, skip: int = 0, filter_expr: str | None = None) -> str:
     """Read verified Modeling reason entities. Pagination is not a full list.
-    ScrapReasons existence does not establish a Container scrap transaction.
+    Transaction eligibility is checked by each production plan. Use the quality reference tool for LossReasons.
     """
     if kind not in REASONS or not 1 <= top <= 100 or skip < 0:
         return 'Error: invalid reason kind or pagination (top=1..100, skip>=0).'

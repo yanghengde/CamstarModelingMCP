@@ -53,6 +53,85 @@ def test_catalog_registration_and_routing():
             {'role': 'user', 'content': f'维护 {entity}'},
         ])}
         assert {'get_catalog_contract', 'update_catalog_item', 'get_quality_reference_details'} <= names
+    for entity in catalog.site_policy.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item'} <= names
+
+
+@pytest.mark.parametrize('entity', ('NumberingRules', 'DynamicNumberingRules'))
+def test_numbering_policy_initializes_only_at_create(entity):
+    string = {'type': 'string'}
+    number = {'type': 'integer'}
+    schema = {'type': 'object', 'required': ['name', 'numberingRuleType', 'sequenceLength',
+                                           'lastAssignedSequence', 'lastAssignedSequenceHex'],
+              'properties': {'name': string, 'prefix': string, 'numberingRuleType': number,
+                             'sequenceLength': number, 'lastAssignedSequence': number, 'lastAssignedSequenceHex': string,
+                             'lastSequenceValue': number}}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    create = ('POST', '/api/' + entity, op, {})
+    update = ('PUT', '/api/' + entity + '/{key}', op, {})
+    fields = {'name': 'Serial', 'numberingRuleType': 1, 'sequenceLength': 6,
+              'lastAssignedSequence': 50, 'lastAssignedSequenceHex': '32'}
+    assert catalog._body(entity, fields, create, require_fields=True) == fields
+    with pytest.raises(ValueError, match='运行计数'):
+        catalog._body(entity, {'prefix': 'NEW', 'lastAssignedSequence': 0}, update, require_fields=True)
+    with pytest.raises(ValueError, match='运行计数'):
+        catalog._body(entity, {**fields, 'lastSequenceValue': 0}, create, require_fields=True)
+    assert catalog._body(entity, {'prefix': 'NEW'}, update, require_fields=True) == {'prefix': 'NEW'}
+
+
+def test_auto_hold_string_delta_targets_index_and_verifies_replacement(monkeypatch):
+    entity = 'ContainerAutoHoldReqs'
+    string = {'type': 'string'}
+    schema = {'type': 'object', 'properties': {
+        'containerList-Expanded': {'type': 'array', 'items': {'type': 'object', 'properties': {
+            'index': {'type': 'integer'}, 'listItemAction': string, 'value': string,
+        }}},
+    }}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    base = {'InstanceID': ID, 'Name': 'Hold match'}
+    before = {**base, 'ContainerList': ['Old', 'Keep']}
+    after = {**base, 'ContainerList': ['New', 'Keep']}
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=('PUT', '/api/ContainerAutoHoldReqs/{key}', op, {})))
+    reads = AsyncMock(side_effect=[json.dumps(row) for row in (base, before, base, after)])
+    writes = AsyncMock(return_value='✅ PUT succeeded (HTTP 204, empty body).')
+    monkeypatch.setattr(process_context, 'request', reads)
+    monkeypatch.setattr(catalog, 'request', writes)
+    changes = {'containerList-Expanded': [{'listItemAction': 'change', 'index': 0, 'value': 'New'}]}
+    result = run(catalog.update_catalog_item(entity, ID, 'Hold match', changes))
+    assert result['submission_state'] == 'acknowledged' and result['field_checks'] == {'ContainerList': True}
+    assert reads.await_args.kwargs['params'] == {'$select': 'InstanceID,Name,ContainerList'}
+    assert writes.await_args.args == ('PUT', '/api/ContainerAutoHoldReqs/' + ID)
+    assert writes.await_args.kwargs['body'] == changes
+
+
+def test_container_group_binds_actual_container_and_its_group(monkeypatch):
+    group_id = '00000000000000bc'
+    container = AsyncMock(return_value=({'Container': {'Name': 'Lot-1', 'InstanceId': ID}}, ID))
+    resolve = AsyncMock(return_value={'Name': 'Child', 'InstanceID': group_id, 'Groups': []})
+    monkeypatch.setattr(catalog, 'container_state', container)
+    monkeypatch.setattr(catalog.ReadContext, 'resolve', resolve)
+    fields = {'entries': [{'name': 'Lot-1', 'instanceId': ID}], 'groups': [{'name': 'Child'}]}
+    asyncio.run(catalog._check_catalog_references('ContainerGroups', fields,
+                                               {'Name': 'Parent', 'InstanceID': '00000000000000cc'}))
+    assert container.await_args.args == ('Lot-1', ID)
+    assert all(call.args[0] == 'ContainerGroups' for call in resolve.await_args_list)
+    assert fields['groups'][0]['instanceId'] == group_id
+
+
+def test_loss_reason_group_reuses_quality_reader_for_structural_members(monkeypatch):
+    from tools import quality
+
+    root = {'InstanceID': ID, 'Name': 'Loss options'}
+    full = {**root, **dict.fromkeys(catalog.site_policy.GROUP_DETAILS.values(), [])}
+    reads = AsyncMock(side_effect=[json.dumps(root), json.dumps(full)])
+    monkeypatch.setattr(process_context, 'request', reads)
+    result = run(quality.get_quality_reference_details('loss_reason_group', instance_id=ID, include_details=True))
+    assert result['complete'] and result['data'] == full
+    args = reads.await_args.kwargs['params']
+    assert args == {'$select': 'InstanceID,Name,Entries,Groups,DefaultForObjectTypes,ResolvedEntries'}
 
 
 def test_spc_chart_uses_existing_quality_reads_and_controls_remain_contract_only():
