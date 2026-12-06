@@ -72,7 +72,7 @@ GROUP_TERMS = {
                  + r"|" + PRODUCTION_REASON_TERMS + r"|" + EQUIPMENT_STATUS_TERMS
                  + r"|" + MAINTENANCE_ASSIGNMENT_TERMS + r"|" + TRAINING_STATUS_TERMS
                  + r"|" + RECORD_CONTRACT_TERMS + r"|" + QUERY_REPORT_TERMS + r"|" + FACILITY_CATALOG_TERMS),
-    "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
+    "resource": r"resource|设备|资源|机台|维修|报修|保养|job(?:create|assign|acknowledge|clockon|clockoff|complete)|工厂|企业|工作中心|组织|物理位置|制造日历|班次|培训记录|area|区域|车间|工厂层级|factory.?hierarchy|cell|工作单元|trainingrecords?|factories|factory|enterprise|workcenters?|organizations?|physicallocations?|mfgcalendars?|shifts?",
     "workflow": r"workflow|工艺|路线|step|步骤|路径|分支|返工",
     "spec": r"spec|\bsp[-_][a-z0-9]|allowreprocess|allowoverrides|allowreworkto|规格|工艺|工序|作业指导书|文档|文件下载|作业文件|document|sop",
     "operation": r"operation|工序|工作中心",

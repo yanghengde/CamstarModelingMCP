@@ -110,3 +110,59 @@ def test_live_contract_and_safe_failures(monkeypatch):
     result = run(fm.create_factory_modeling_object('ResourceGroups', {'name': 'G1', 'instanceID': ID}))
     assert result['submission_state'] == 'not_submitted'
     http.assert_not_awaited()
+
+
+def test_factory_hierarchy_tools_and_rules(monkeypatch):
+    names = {'list_factory_hierarchy', 'create_factory_hierarchy_node', 'update_factory_hierarchy_node'}
+    tools = run(load_tool_group('resource', include_writes=True))['tools']
+    assert names <= set(tools)
+    assert all(get_tool_func(n) is getattr(fm, n) for n in names)
+    assert TOOL_POLICIES['list_factory_hierarchy'].effect == 'read'
+    assert TOOL_POLICIES['create_factory_hierarchy_node'].always_confirm
+    assert TOOL_POLICIES['update_factory_hierarchy_node'].always_confirm
+
+    # Area cannot specify parent_name; Cell requires parent_name
+    reads_empty = AsyncMock(return_value=json.dumps({'value': [{'InstanceID': ID, 'Name': 'SH01'}]}))
+    monkeypatch.setattr(process_context, 'request', reads_empty)
+    bad_area = run(fm.create_factory_hierarchy_node('A1', 'Area', 'SH01', parent_name='P1'))
+    assert bad_area['submission_state'] == 'not_submitted' and 'Area' in bad_area['error']
+    bad_cell = run(fm.create_factory_hierarchy_node('C1', 'Cell', 'SH01'))
+    assert bad_cell['submission_state'] == 'not_submitted' and 'Cell' in bad_cell['error']
+
+    # Valid Area create + verification
+    res_swagger = {
+        'paths': {
+            '/api/Resources': {'post': {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/ResourceEntity'}}}}}},
+            '/api/Resources/{key}': {'put': {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/ResourceEntity'}}}}}},
+        },
+        'components': {'schemas': {'ResourceEntity': {
+            'type': 'object',
+            'properties': {
+                'name': {'type': 'string'},
+                'factory': {'$ref': '#/components/schemas/NamedObjectRef'},
+                'parentResource': {'$ref': '#/components/schemas/NamedObjectRef'},
+                'factoryLevel': {'type': 'integer'},
+                'factoryLevelIndex': {'type': 'integer'},
+                'description': {'type': 'string'},
+            },
+            'required': ['name'],
+        }, 'NamedObjectRef': {'type': 'object', 'properties': {'name': {'type': 'string'}}}}},
+    }
+    created_node = {
+        'InstanceID': ID, 'Name': 'SH01-AREA-ASSY', 'Factory': {'Name': 'SH01'},
+        'FactoryLevel': 1, 'Description': '装配车间',
+    }
+    http = AsyncMock(side_effect=[json.dumps(res_swagger), '✅ POST succeeded (HTTP 200, empty body).'])
+    reads = AsyncMock(side_effect=map(json.dumps, [
+        {'value': [{'InstanceID': ID, 'Name': 'SH01'}]},
+        {'value': []},
+        {'value': [created_node]},
+        created_node,
+    ]))
+    monkeypatch.setattr(fm, 'request', http)
+    monkeypatch.setattr(process_context, 'request', reads)
+    ok_area = run(fm.create_factory_hierarchy_node('SH01-AREA-ASSY', 'Area', 'SH01', description='装配车间'))
+    assert ok_area['verified'] and ok_area['factory_level'] == 1 and ok_area['hierarchy_level'] == 'Area'
+    assert http.call_args_list[1].kwargs['body'] == {
+        'name': 'SH01-AREA-ASSY', 'factory': {'name': 'SH01'}, 'factoryLevel': 1, 'description': '装配车间',
+    }

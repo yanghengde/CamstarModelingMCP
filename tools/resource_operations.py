@@ -21,16 +21,20 @@ from config import CAMSTAR_BASE_URL, CAMSTAR_SHOPFLOOR_BASE_URL
 
 MASTER_FIELDS={'description':'Description','notes':'Notes','vendor_model':'VendorModel',
               'vendor_serial_number':'VendorSerialNumber','nickname':'NickName','fully_qualified_name':'FullyQualifiedName',
-              'recipe_pattern':'RecipePattern','clearance_level':'ClearanceLevel'}
-MASTER_REFS={'factory':('Factories','Factory'),'resource_type':('ResourceTypes','ResourceType'),
+              'recipe_pattern':'RecipePattern','clearance_level':'ClearanceLevel',
+              'factory_level':'FactoryLevel','factory_level_index':'FactoryLevelIndex'}
+MASTER_REFS={'factory':('Factories','Factory'),'parent_resource':('Resources','ParentResource'),
+             'resource_type':('ResourceTypes','ResourceType'),
              'resource_family':('ResourceFamilies','ResourceFamily'),'maintenance_class':('MaintenanceClasses','MaintenanceClass'),
              'status_model':('ResourceStatusModels','ResourceStatusModel'),'vendor':('Vendors','Vendor')}
 MASTER_LENGTHS={'Description':255,'Notes':2000,'VendorModel':30,'VendorSerialNumber':30,'NickName':100,
                 'FullyQualifiedName':500,'RecipePattern':1000}
 MASTER_SCHEMA={'type':'object','additionalProperties':False,'properties':{
-    **{k:{'anyOf':[{'type':'string','maxLength':MASTER_LENGTHS[v]},{'type':'null'}]} for k,v in MASTER_FIELDS.items() if k!='clearance_level'},
+    **{k:{'anyOf':[{'type':'string','maxLength':MASTER_LENGTHS[v]},{'type':'null'}]} for k,v in MASTER_FIELDS.items() if k not in ('clearance_level','factory_level','factory_level_index')},
     **{k:{'anyOf':[{'type':'string'},{'type':'null'}]} for k in MASTER_REFS},
-    'clearance_level':{'type':'integer','enum':[1,2]}}}
+    'clearance_level':{'type':'integer','enum':[1,2]},
+    'factory_level':{'anyOf':[{'type':'integer','enum':[1,2,3]},{'type':'null'}]},
+    'factory_level_index':{'anyOf':[{'type':'integer'},{'type':'null'}]}}}
 
 
 def text(value, label, limit=2000):
@@ -170,6 +174,10 @@ async def master(args):
         value=changes[key]
         if key=='clearance_level':
             if type(value) is not int or value not in (1,2): raise ValueError('clearance_level须为1/2。')
+        elif key=='factory_level':
+            if value is not None and (type(value) is not int or value not in (1,2,3)): raise ValueError('factory_level须为1(Area)/2(Cell)/3(Equipment)或null。')
+        elif key=='factory_level_index':
+            if value is not None and type(value) is not int: raise ValueError('factory_level_index须为整数或null。')
         elif value is not None: text(value,key,MASTER_LENGTHS[field])
         body[field[0].lower()+field[1:]]=value; expected[field]=value
     for key,(entity,field) in MASTER_REFS.items():
