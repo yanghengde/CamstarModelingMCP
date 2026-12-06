@@ -32,6 +32,13 @@ def test_welcome_capabilities_button_shows_business_overview():
         assert f'| {title} |' in acceptance
     assert '两成员现场样本' in acceptance and '1–20 个符合条件的基础成员' in acceptance
     assert '资源 BOM、幻影 BOM、整份删除和替代料表写入已接入，待现场验收' in acceptance
+    partial = reply.split('<summary>查看部分支持的能力</summary>', 1)[1].split('</details>', 1)[0]
+    assert '| 能力 | 当前可做 | 主要缺口 |' in partial
+    assert [line.split('|')[1].strip() for line in partial.splitlines()[4:] if line.startswith('|')] == [
+        title for _, title, _ in capabilities.PARTIAL_CAPABILITIES
+    ]
+    for text in ('全退后补投', '逐目标核对历史', '批量转派', 'SHA256', '16类直接引用'):
+        assert text in partial
     assert 'MES 权限、现场配置和对象状态' in reply
     assert all(text not in reply for text in (
         '优先级', '尚缺范围', '当前进程注册', '最近复核', '2424886', '13369354', 'JobControls', 'P1', 'P2',
@@ -55,7 +62,7 @@ def test_generic_capability_reply_uses_active_tools_and_keeps_gaps_available():
     assert '独立工单下发' not in reply
     for group in data['groups']:
         for tool in group['tools']:
-            if tool['name'] in {'get_mfgorder_production_summary', 'execute_quality_transaction'}:
+            if tool['name'] in {'get_mfgorder_production_summary', 'execute_quality_transaction', 'verify_document_upload'}:
                 tool['status'] = 'disabled'
     for item in data['capability_gaps']['items']:
         if item['id'] == 'G06':
@@ -63,6 +70,7 @@ def test_generic_capability_reply_uses_active_tools_and_keeps_gaps_available():
     filtered = capabilities.render_capability_overview(QUESTION, json.dumps(data))
     assert '查询工单进度' not in filtered
     assert '| 多成员抽样批报废 |' not in filtered and '| BOM 维护 |' not in filtered
+    assert '| 文档集与附件 |' not in filtered and '| 生产计时器 |' in filtered
     assert capabilities.render_capability_overview(QUESTION, '{"error":"unavailable"}') is None
     assert capabilities.render_capability_overview('你具备哪些能力？只列设备资源', raw) is None
 

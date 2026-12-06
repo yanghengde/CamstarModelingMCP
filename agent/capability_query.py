@@ -72,6 +72,23 @@ FIELD_VALIDATED_CAPABILITIES = (
 )
 
 
+PARTIAL_CAPABILITIES = (
+    ('G03', '容器关闭与非标准移站', ('prepare_production_station_transition', 'execute_production_station_transition')),
+    ('G04', '物料投料模式', ('prepare_component_issue',)),
+    ('G05', '退料、替换与分配', ('prepare_component_correction', 'prepare_bulk_component_issue')),
+    ('G08', '设备保养与维修', ('prepare_resource_maintenance_completion', 'prepare_resource_repair')),
+    ('G11', '高级抽样检验', ('prepare_container_inspection', 'prepare_inspection_quality_event')),
+    ('G12', '现场 SPC', ('get_spc_native_readiness', 'analyze_spc_history')),
+    ('G13', '日期委托', ('list_approval_date_delegations', 'prepare_quality_approval_delegation_batch')),
+    ('G15', '质量事件生命周期', ('prepare_quality_event_draft_deletion', 'prepare_quality_event_checklist_assignment')),
+    ('G16', '文档集与附件', ('get_spec_documents', 'verify_document_upload', 'prepare_container_auxiliary_action')),
+    ('G18', '生产计时器', ('get_container_auxiliary_history', 'prepare_container_auxiliary_action')),
+    ('G22', '容器拆合与层级', ('prepare_container_association', 'reconcile_container_transfer_plan')),
+    ('G09', '容器数量损失', ('prepare_related_container_quantity_loss', 'reconcile_quality_execution')),
+    ('G20', '单位与基础资料', ('get_uom', 'get_uom_conversion', 'delete_uom')),
+)
+
+
 def needs_capability_refresh(messages):
     start = max((i for i, m in enumerate(messages) if m.get('role') == 'user'), default=-1)
     if start < 0:
@@ -168,6 +185,16 @@ def render_capability_overview(message, raw):
             lines += ['', '<details><summary>查看已通过现场验收的范围</summary>', '',
                       '| 能力 | 已验收范围 | 适用边界 |', '|---|---|---|', *validated_rows,
                       '', '</details>']
+        partial = {item['id']: item for item in gaps['items']
+                   if item.get('status') in ('partial', 'validation_pending')}
+        partial_rows = []
+        for key, title, tools in PARTIAL_CAPABILITIES:
+            item = partial.get(key)
+            if item and available.issuperset(tools):
+                partial_rows.append(f"| {cell(title)} | {cell(item['current'])} | {cell(item['missing'])} |")
+        if partial_rows:
+            lines += ['', '<details><summary>查看部分支持的能力</summary>', '',
+                      '| 能力 | 当前可做 | 主要缺口 |', '|---|---|---|', *partial_rows, '', '</details>']
         lines += ['', '能否提交取决于 MES 权限、现场配置和对象状态。预览后可根据提示核对条件及提交结果。']
         return '\n'.join(lines)
     except (ValueError, TypeError, KeyError, AttributeError):
