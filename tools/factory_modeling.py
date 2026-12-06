@@ -300,6 +300,17 @@ def _ref_name(val) -> str:
     return str(val or '').strip()
 
 
+def _node_factory_name(obj: dict | None) -> str:
+    if not isinstance(obj, dict):
+        return ''
+    return _ref_name(obj.get('ResolvedFactory')) or _ref_name(obj.get('Factory'))
+
+
+async def _resolve_resource_detail(name: str) -> dict:
+    """Resolve full Resource fields (FactoryLevel, Factory, ResolvedFactory, ParentResource)."""
+    return await ReadContext(2).resolve('Resources', {'Name': name}, revisioned=False)
+
+
 def _validate_hierarchy_parent(level: FactoryHierarchyLevel, parent_obj: dict | None, parent_name: str) -> None:
     if level == 'Area':
         if parent_name:
@@ -308,11 +319,14 @@ def _validate_hierarchy_parent(level: FactoryHierarchyLevel, parent_obj: dict | 
     if level == 'Cell':
         if not parent_name:
             raise ValueError('Cell（Level=2）必须指定所属上级 Area 的 parent_name。')
-        if parent_obj and parent_obj.get('FactoryLevel') not in (None, 1):
+        if not isinstance(parent_obj, dict) or parent_obj.get('FactoryLevel') != 1:
             raise ValueError('Cell（Level=2）的上级节点必须是 Area（FactoryLevel=1）。')
         return
-    if level == 'Equipment' and parent_name and parent_obj and parent_obj.get('FactoryLevel') not in (None, 1, 2):
-        raise ValueError('Equipment（Level=3）的上级节点须为 Area（1）或 Cell（2）。')
+    if level == 'Equipment':
+        if not parent_name:
+            raise ValueError('Equipment（Level=3）必须指定所属上级 Cell 的 parent_name。')
+        if not isinstance(parent_obj, dict) or parent_obj.get('FactoryLevel') != 2:
+            raise ValueError('Equipment（Level=3）的上级节点必须是 Cell（FactoryLevel=2）。')
 
 
 @mcp.tool
@@ -320,33 +334,29 @@ async def list_factory_hierarchy(enterprise_name: str = '', factory_name: str = 
     """查询 Opcenter 原生工厂层级树（Enterprise -> Factory -> Area[1] -> Cell[2] -> Equipment[3]）。"""
     try:
         cap = max(1, min(int(limit or 200), 500))
-        ctx = ReadContext(max(20, min(cap + 10, 200)))
+        ctx = ReadContext(max(60, cap * 2 + 60))
         ent_params = {'$top': cap, '$select': 'InstanceID,Name,Description'}
         if enterprise_name.strip():
             ent_params['$filter'] = "Name eq '" + enterprise_name.strip().replace("'", "''") + "'"
         fac_params = {'$top': cap, '$select': 'InstanceID,Name,Description,Enterprise,MfgCalendar,Organization,FactoryLevelIndex'}
         if factory_name.strip():
             fac_params['$filter'] = "Name eq '" + factory_name.strip().replace("'", "''") + "'"
-        res_filter = 'FactoryLevel ne null'
-        if factory_name.strip():
-            res_filter += " and Factory/Name eq '" + factory_name.strip().replace("'", "''") + "'"
-        res_params = {
-            '$top': cap,
-            '$filter': res_filter,
-            '$select': 'InstanceID,Name,Description,Factory,ParentResource,FactoryLevel,FactoryLevelIndex,ResourceType,ResourceFamily,ResourceStatusModel',
-        }
+        # Camstar OData collection queries miss inherited ResolvedFactory and leave nav refs null.
+        res_params = {'$top': cap, '$select': 'InstanceID,Name'}
+
         ent_data = await ctx.get('Enterprises', params=ent_params)
         fac_data = await ctx.get('Factories', params=fac_params)
         res_data = await ctx.get('Resources', params=res_params)
 
         enterprises = ent_data.get('value') or []
         raw_factories = fac_data.get('value') or []
-        # Camstar OData collection GET leaves navigation refs null; enrich single entities when bounded.
         factories: list[dict] = []
         for f in raw_factories:
-            if f.get('Enterprise') is None and f.get('InstanceID') and len(raw_factories) <= 50:
+            if f.get('InstanceID'):
                 try:
-                    factories.append(await ctx.resolve('Factories', {'InstanceID': f['InstanceID'], 'Name': f.get('Name', '')}, revisioned=False))
+                    factories.append(
+                        await ctx.resolve('Factories', {'InstanceID': f['InstanceID'], 'Name': f.get('Name', '')}, revisioned=False),
+                    )
                     continue
                 except ValueError:
                     pass
@@ -354,37 +364,58 @@ async def list_factory_hierarchy(enterprise_name: str = '', factory_name: str = 
         if enterprise_name.strip() and not factory_name.strip():
             ent_target = enterprise_name.strip()
             factories = [f for f in factories if _ref_name(f.get('Enterprise')) == ent_target]
-        allowed_factories = {str(f.get('Name') or '').strip() for f in factories}
+        allowed_factories = {str(f.get('Name') or '').strip() for f in factories if str(f.get('Name') or '').strip()}
+
         raw_nodes_list = res_data.get('value') or []
-        raw_nodes: list[dict] = []
+        resolved_resources: list[dict] = []
         for n in raw_nodes_list:
-            if n.get('Factory') is None and n.get('InstanceID') and len(raw_nodes_list) <= 100:
+            if n.get('InstanceID'):
                 try:
-                    raw_nodes.append(await ctx.resolve('Resources', {'InstanceID': n['InstanceID'], 'Name': n.get('Name', '')}, revisioned=False))
+                    resolved_resources.append(
+                        await ctx.resolve('Resources', {'InstanceID': n['InstanceID'], 'Name': n.get('Name', '')}, revisioned=False),
+                    )
                     continue
                 except ValueError:
                     pass
-            raw_nodes.append(n)
-        if enterprise_name.strip() and allowed_factories:
-            raw_nodes = [n for n in raw_nodes if _ref_name(n.get('Factory')) in allowed_factories]
+            resolved_resources.append(n)
+
+        hierarchy_resources = [n for n in resolved_resources if n.get('FactoryLevel') in FACTORY_LEVEL_NAMES]
 
         nodes_by_name: dict[str, dict] = {}
         nodes: list[dict] = []
-        for n in raw_nodes:
+        for n in hierarchy_resources:
             lvl = n.get('FactoryLevel')
             item = {
                 'instance_id': n.get('InstanceID') or '',
                 'name': n.get('Name') or '',
                 'description': n.get('Description') or '',
-                'factory': _ref_name(n.get('Factory')),
+                'factory': _node_factory_name(n),
                 'parent': _ref_name(n.get('ParentResource')),
                 'factory_level': lvl,
                 'level_name': FACTORY_LEVEL_NAMES.get(lvl, str(lvl)),
                 'factory_level_index': n.get('FactoryLevelIndex'),
                 'children': [],
             }
-            nodes_by_name[item['name']] = item
+            if item['name']:
+                nodes_by_name[item['name']] = item
             nodes.append(item)
+
+        # Inherit factory by walking parent chain if a node's ResolvedFactory/Factory was empty.
+        for item in nodes:
+            if item['factory']:
+                continue
+            cur = item
+            seen: set[str] = set()
+            while cur['parent'] and cur['parent'] in nodes_by_name and cur['parent'] not in seen:
+                seen.add(cur['name'])
+                cur = nodes_by_name[cur['parent']]
+                if cur['factory']:
+                    item['factory'] = cur['factory']
+                    break
+
+        if enterprise_name.strip() or factory_name.strip():
+            nodes = [n for n in nodes if n['factory'] in allowed_factories]
+            nodes_by_name = {n['name']: n for n in nodes if n['name']}
 
         roots_by_factory: dict[str, list[dict]] = {}
         for item in nodes:
@@ -432,7 +463,7 @@ async def list_factory_hierarchy(enterprise_name: str = '', factory_name: str = 
 async def create_factory_hierarchy_node(
     name: str,
     level: FactoryHierarchyLevel,
-    factory_name: str,
+    factory_name: str = '',
     parent_name: str = '',
     level_index: int | None = None,
     description: str = '',
@@ -441,7 +472,7 @@ async def create_factory_hierarchy_node(
     resource_family_name: str = '',
     status_model_name: str = '',
 ) -> str:
-    """在指定 Factory 下创建 Opcenter 原生工厂层级节点（Area[1] -> Cell[2] -> Equipment[3]），底层以带 FactoryLevel 的 Resource 落库并在 Hierarchy 树展示。"""
+    """创建 Opcenter 原生工厂层级节点（Area[1] 必填 factory_name 直接挂 Factory；Cell[2] 挂 Area[1]、Equipment[3] 挂 Cell[2]，不写 factory 字段）。"""
     try:
         clean_name = (name or '').strip()
         if not clean_name:
@@ -449,25 +480,31 @@ async def create_factory_hierarchy_node(
         if level not in FACTORY_LEVEL_MAP:
             raise ValueError('level 仅支持 Area、Cell 或 Equipment。')
         clean_factory = (factory_name or '').strip()
-        if not clean_factory:
-            raise ValueError('所属工厂 factory_name 不能为空。')
         clean_parent = (parent_name or '').strip()
-        if level == 'Area' and clean_parent:
-            raise ValueError('Area（Level=1）直接挂载在 Factory 下，不能指定 parent_name。')
-        if level == 'Cell' and not clean_parent:
-            raise ValueError('Cell（Level=2）必须指定所属上级 Area 的 parent_name。')
-
-        await _resolve_unique('Factories', clean_factory)
-        parent_obj = await _resolve_unique('Resources', clean_parent) if clean_parent else None
-        _validate_hierarchy_parent(level, parent_obj, clean_parent)
 
         fields: dict = {
             'name': clean_name,
-            'factory': {'name': clean_factory},
             'factoryLevel': FACTORY_LEVEL_MAP[level],
         }
-        if clean_parent:
+        if level == 'Area':
+            _validate_hierarchy_parent(level, None, clean_parent)
+            if not clean_factory:
+                raise ValueError('Area（Level=1）必须指定所属工厂 factory_name。')
+            await _resolve_unique('Factories', clean_factory)
+            fields['factory'] = {'name': clean_factory}
+        else:
+            if not clean_parent:
+                _validate_hierarchy_parent(level, None, clean_parent)
+            parent_obj = await _resolve_resource_detail(clean_parent)
+            _validate_hierarchy_parent(level, parent_obj, clean_parent)
+            if clean_factory:
+                parent_factory = _node_factory_name(parent_obj)
+                if not parent_factory or parent_factory != clean_factory:
+                    raise ValueError(
+                        f'上级节点「{clean_parent}」所属工厂为「{parent_factory or "(未解析)"}」，与传入 factory_name「{clean_factory}」不一致。',
+                    )
             fields['parentResource'] = {'name': clean_parent}
+
         if level_index is not None:
             fields['factoryLevelIndex'] = int(level_index)
         if description.strip():
@@ -507,32 +544,60 @@ async def update_factory_hierarchy_node(
     resource_family_name: str | None = None,
     status_model_name: str | None = None,
 ) -> str:
-    """将已有节点或设备挂载/调整到 Factory Hierarchy（设置 Factory、ParentResource 与 FactoryLevel: Area[1]/Cell[2]/Equipment[3]）。"""
+    """将已有节点或设备挂载/调整到 Factory Hierarchy（Area[1] 写 Factory 并清空 ParentResource；Cell[2]/Equipment[3] 校验上级并显式置 factory=null）。"""
     try:
         _check_instance_id(instance_id)
         if not expected_name or not expected_name.strip():
             raise ValueError('请提供目标当前名称 expected_name。')
+        clean_expected = expected_name.strip()
         if level is not None and level not in FACTORY_LEVEL_MAP:
             raise ValueError('level 仅支持 Area、Cell 或 Equipment。')
+
+        before = await ReadContext(1).resolve(
+            'Resources', {'InstanceID': instance_id, 'Name': clean_expected}, revisioned=False,
+        )
+        target_level = level if level is not None else FACTORY_LEVEL_NAMES.get(before.get('FactoryLevel'))
+        if target_level is None and (factory_name is not None or parent_name is not None):
+            raise ValueError('目标资源尚未设置 FactoryLevel，更新归属工厂或上级节点时请同时指定 level（Area/Cell/Equipment）。')
+
         fields: dict = {}
         if level is not None:
             fields['factoryLevel'] = FACTORY_LEVEL_MAP[level]
-        if factory_name is not None:
-            clean_fac = factory_name.strip()
-            if not clean_fac:
-                raise ValueError('factory_name 不能为空字符串。')
-            await _resolve_unique('Factories', clean_fac)
-            fields['factory'] = {'name': clean_fac}
-        parent_obj = None
-        if parent_name is not None:
-            clean_par = parent_name.strip()
-            if clean_par == '':
+
+        if target_level == 'Area':
+            clean_par = (parent_name or '').strip() if parent_name is not None else ''
+            if clean_par:
+                _validate_hierarchy_parent('Area', None, clean_par)
+            if before.get('ParentResource') is not None or (parent_name is not None and clean_par == ''):
                 fields['parentResource'] = None
-            else:
-                parent_obj = await _resolve_unique('Resources', clean_par)
-                fields['parentResource'] = {'name': clean_par}
-        if level is not None and parent_name is not None:
-            _validate_hierarchy_parent(level, parent_obj, (parent_name or '').strip())
+            if factory_name is not None:
+                clean_fac = factory_name.strip()
+                if not clean_fac:
+                    raise ValueError('Area（Level=1）的 factory_name 不能为空字符串。')
+                await _resolve_unique('Factories', clean_fac)
+                fields['factory'] = {'name': clean_fac}
+            elif not _ref_name(before.get('Factory')):
+                raise ValueError('Area（Level=1）必须指定所属工厂 factory_name。')
+        elif target_level in ('Cell', 'Equipment'):
+            eff_parent = parent_name.strip() if parent_name is not None else _ref_name(before.get('ParentResource'))
+            if not eff_parent:
+                _validate_hierarchy_parent(target_level, None, eff_parent)
+            if eff_parent == clean_expected:
+                raise ValueError('上级节点 parent_name 不能指向当前节点自身。')
+            parent_obj = await _resolve_resource_detail(eff_parent)
+            _validate_hierarchy_parent(target_level, parent_obj, eff_parent)
+            if factory_name is not None and factory_name.strip():
+                clean_fac = factory_name.strip()
+                parent_factory = _node_factory_name(parent_obj)
+                if not parent_factory or parent_factory != clean_fac:
+                    raise ValueError(
+                        f'上级节点「{eff_parent}」所属工厂为「{parent_factory or "(未解析)"}」，与传入 factory_name「{clean_fac}」不一致。',
+                    )
+            if level in ('Cell', 'Equipment') or before.get('Factory') is not None or factory_name is not None:
+                fields['factory'] = None
+            if parent_name is not None:
+                fields['parentResource'] = {'name': eff_parent}
+
         if level_index is not None:
             fields['factoryLevelIndex'] = int(level_index)
         if description is not None:
@@ -555,6 +620,6 @@ async def update_factory_hierarchy_node(
         'update',
         fields=fields,
         instance_id=instance_id,
-        expected_name=expected_name.strip(),
+        expected_name=clean_expected,
         allow_internal=True,
     )

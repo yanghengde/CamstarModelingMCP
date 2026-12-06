@@ -112,30 +112,13 @@ def test_live_contract_and_safe_failures(monkeypatch):
     http.assert_not_awaited()
 
 
-def test_factory_hierarchy_tools_and_rules(monkeypatch):
-    names = {'list_factory_hierarchy', 'create_factory_hierarchy_node', 'update_factory_hierarchy_node'}
-    tools = run(load_tool_group('resource', include_writes=True))['tools']
-    assert names <= set(tools)
-    assert all(get_tool_func(n) is getattr(fm, n) for n in names)
-    assert TOOL_POLICIES['list_factory_hierarchy'].effect == 'read'
-    assert TOOL_POLICIES['create_factory_hierarchy_node'].always_confirm
-    assert TOOL_POLICIES['update_factory_hierarchy_node'].always_confirm
-
-    # Area cannot specify parent_name; Cell requires parent_name
-    reads_empty = AsyncMock(return_value=json.dumps({'value': [{'InstanceID': ID, 'Name': 'SH01'}]}))
-    monkeypatch.setattr(process_context, 'request', reads_empty)
-    bad_area = run(fm.create_factory_hierarchy_node('A1', 'Area', 'SH01', parent_name='P1'))
-    assert bad_area['submission_state'] == 'not_submitted' and 'Area' in bad_area['error']
-    bad_cell = run(fm.create_factory_hierarchy_node('C1', 'Cell', 'SH01'))
-    assert bad_cell['submission_state'] == 'not_submitted' and 'Cell' in bad_cell['error']
-
-    # Valid Area create + verification
-    res_swagger = {
-        'paths': {
-            '/api/Resources': {'post': {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/ResourceEntity'}}}}}},
-            '/api/Resources/{key}': {'put': {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/ResourceEntity'}}}}}},
-        },
-        'components': {'schemas': {'ResourceEntity': {
+RES_SWAGGER = {
+    'paths': {
+        '/api/Resources': {'post': {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/ResourceEntity'}}}}}},
+        '/api/Resources/{key}': {'put': {'requestBody': {'content': {'application/json': {'schema': {'$ref': '#/components/schemas/ResourceEntity'}}}}}},
+    },
+    'components': {'schemas': {
+        'ResourceEntity': {
             'type': 'object',
             'properties': {
                 'name': {'type': 'string'},
@@ -146,18 +129,38 @@ def test_factory_hierarchy_tools_and_rules(monkeypatch):
                 'description': {'type': 'string'},
             },
             'required': ['name'],
-        }, 'NamedObjectRef': {'type': 'object', 'properties': {'name': {'type': 'string'}}}}},
-    }
-    created_node = {
+        },
+        'NamedObjectRef': {'type': 'object', 'properties': {'name': {'type': 'string'}}},
+    }},
+}
+
+
+def test_factory_hierarchy_create_rules(monkeypatch):
+    names = {'list_factory_hierarchy', 'create_factory_hierarchy_node', 'update_factory_hierarchy_node'}
+    tools = run(load_tool_group('resource', include_writes=True))['tools']
+    assert names <= set(tools)
+    assert all(get_tool_func(n) is getattr(fm, n) for n in names)
+    assert TOOL_POLICIES['list_factory_hierarchy'].effect == 'read'
+    assert TOOL_POLICIES['create_factory_hierarchy_node'].always_confirm
+    assert TOOL_POLICIES['update_factory_hierarchy_node'].always_confirm
+
+    # Area: requires factory_name and forbids parent_name
+    bad_area_no_fac = run(fm.create_factory_hierarchy_node('A1', 'Area'))
+    assert bad_area_no_fac['submission_state'] == 'not_submitted' and 'factory_name' in bad_area_no_fac['error']
+    bad_area_parent = run(fm.create_factory_hierarchy_node('A1', 'Area', 'SH01', parent_name='P1'))
+    assert bad_area_parent['submission_state'] == 'not_submitted' and 'Area' in bad_area_parent['error']
+
+    # Valid Area create sets factory and omits parentResource
+    created_area = {
         'InstanceID': ID, 'Name': 'SH01-AREA-ASSY', 'Factory': {'Name': 'SH01'},
         'FactoryLevel': 1, 'Description': '装配车间',
     }
-    http = AsyncMock(side_effect=[json.dumps(res_swagger), '✅ POST succeeded (HTTP 200, empty body).'])
+    http = AsyncMock(side_effect=[json.dumps(RES_SWAGGER), '✅ POST succeeded (HTTP 200, empty body).'])
     reads = AsyncMock(side_effect=map(json.dumps, [
         {'value': [{'InstanceID': ID, 'Name': 'SH01'}]},
         {'value': []},
-        {'value': [created_node]},
-        created_node,
+        {'value': [created_area]},
+        created_area,
     ]))
     monkeypatch.setattr(fm, 'request', http)
     monkeypatch.setattr(process_context, 'request', reads)
@@ -166,3 +169,195 @@ def test_factory_hierarchy_tools_and_rules(monkeypatch):
     assert http.call_args_list[1].kwargs['body'] == {
         'name': 'SH01-AREA-ASSY', 'factory': {'name': 'SH01'}, 'factoryLevel': 1, 'description': '装配车间',
     }
+
+    # Cell: requires Area(1) parent; validates optional factory_name against ResolvedFactory/Factory; omits factory
+    bad_cell_no_parent = run(fm.create_factory_hierarchy_node('C1', 'Cell', 'SH01'))
+    assert bad_cell_no_parent['submission_state'] == 'not_submitted' and 'Cell' in bad_cell_no_parent['error']
+
+    cell_id = '00000000000000c1'
+    area_id = '00000000000000a1'
+    not_area_reads = AsyncMock(side_effect=map(json.dumps, [
+        {'value': [{'InstanceID': cell_id, 'Name': 'C-EXIST'}]},
+        {'InstanceID': cell_id, 'Name': 'C-EXIST', 'FactoryLevel': 2, 'ResolvedFactory': {'Name': 'SH01'}},
+    ]))
+    monkeypatch.setattr(process_context, 'request', not_area_reads)
+    bad_cell_parent_lvl = run(fm.create_factory_hierarchy_node('C1', 'Cell', parent_name='C-EXIST'))
+    assert bad_cell_parent_lvl['submission_state'] == 'not_submitted' and 'Area' in bad_cell_parent_lvl['error']
+
+    mismatch_reads = AsyncMock(side_effect=map(json.dumps, [
+        {'value': [{'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY'}]},
+        {'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY', 'FactoryLevel': 1, 'Factory': {'Name': 'SH01'}},
+    ]))
+    monkeypatch.setattr(process_context, 'request', mismatch_reads)
+    bad_cell_fac = run(fm.create_factory_hierarchy_node('C1', 'Cell', factory_name='SH02', parent_name='SH01-AREA-ASSY'))
+    assert bad_cell_fac['submission_state'] == 'not_submitted' and 'SH01' in bad_cell_fac['error']
+
+    created_cell = {
+        'InstanceID': cell_id, 'Name': 'SH01-CELL-01', 'ParentResource': {'Name': 'SH01-AREA-ASSY'},
+        'ResolvedFactory': {'Name': 'SH01'}, 'Factory': None, 'FactoryLevel': 2,
+    }
+    http_cell = AsyncMock(side_effect=[json.dumps(RES_SWAGGER), '✅ POST succeeded (HTTP 200, empty body).'])
+    reads_cell = AsyncMock(side_effect=map(json.dumps, [
+        {'value': [{'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY'}]},
+        {'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY', 'FactoryLevel': 1, 'ResolvedFactory': {'Name': 'SH01'}},
+        {'value': []},
+        {'value': [created_cell]},
+        created_cell,
+    ]))
+    monkeypatch.setattr(fm, 'request', http_cell)
+    monkeypatch.setattr(process_context, 'request', reads_cell)
+    ok_cell = run(fm.create_factory_hierarchy_node('SH01-CELL-01', 'Cell', parent_name='SH01-AREA-ASSY'))
+    assert ok_cell['verified'] and ok_cell['factory_level'] == 2
+    assert http_cell.call_args_list[1].kwargs['body'] == {
+        'name': 'SH01-CELL-01', 'factoryLevel': 2, 'parentResource': {'name': 'SH01-AREA-ASSY'},
+    }
+    assert 'factory' not in http_cell.call_args_list[1].kwargs['body']
+
+    # Equipment: requires Cell(2) parent (rejects missing parent & Area parent), omits factory
+    bad_eq_no_parent = run(fm.create_factory_hierarchy_node('EQ-01', 'Equipment'))
+    assert bad_eq_no_parent['submission_state'] == 'not_submitted' and 'Equipment' in bad_eq_no_parent['error']
+
+    area_parent_reads = AsyncMock(side_effect=map(json.dumps, [
+        {'value': [{'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY'}]},
+        {'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY', 'FactoryLevel': 1, 'Factory': {'Name': 'SH01'}},
+    ]))
+    monkeypatch.setattr(process_context, 'request', area_parent_reads)
+    bad_eq_area_parent = run(fm.create_factory_hierarchy_node('EQ-01', 'Equipment', parent_name='SH01-AREA-ASSY'))
+    assert bad_eq_area_parent['submission_state'] == 'not_submitted' and 'Cell' in bad_eq_area_parent['error']
+
+    eq_id = '00000000000000e1'
+    created_eq = {
+        'InstanceID': eq_id, 'Name': 'SH01-EQ-01', 'ParentResource': {'Name': 'SH01-CELL-01'},
+        'ResolvedFactory': {'Name': 'SH01'}, 'Factory': None, 'FactoryLevel': 3,
+    }
+    http_eq = AsyncMock(side_effect=[json.dumps(RES_SWAGGER), '✅ POST succeeded (HTTP 200, empty body).'])
+    reads_eq = AsyncMock(side_effect=map(json.dumps, [
+        {'value': [{'InstanceID': cell_id, 'Name': 'SH01-CELL-01'}]},
+        {'InstanceID': cell_id, 'Name': 'SH01-CELL-01', 'FactoryLevel': 2, 'ResolvedFactory': {'Name': 'SH01'}},
+        {'value': []},
+        {'value': [created_eq]},
+        created_eq,
+    ]))
+    monkeypatch.setattr(fm, 'request', http_eq)
+    monkeypatch.setattr(process_context, 'request', reads_eq)
+    ok_eq = run(fm.create_factory_hierarchy_node('SH01-EQ-01', 'Equipment', factory_name='SH01', parent_name='SH01-CELL-01'))
+    assert ok_eq['verified'] and ok_eq['factory_level'] == 3
+    assert http_eq.call_args_list[1].kwargs['body'] == {
+        'name': 'SH01-EQ-01', 'factoryLevel': 3, 'parentResource': {'name': 'SH01-CELL-01'},
+    }
+    assert 'factory' not in http_eq.call_args_list[1].kwargs['body']
+
+
+def test_factory_hierarchy_update_rules(monkeypatch):
+    area_id = '00000000000000a1'
+    cell_id = '00000000000000c1'
+    eq_id = '00000000000000e1'
+
+    # Converting an Area/resource with Factory set to Equipment under a Cell explicitly sets factory=None
+    before_eq = {'InstanceID': eq_id, 'Name': 'EQ-01', 'Factory': {'Name': 'SH01'}, 'FactoryLevel': 1, 'ParentResource': None}
+    after_eq = {'InstanceID': eq_id, 'Name': 'EQ-01', 'Factory': None, 'ResolvedFactory': {'Name': 'SH01'}, 'FactoryLevel': 3, 'ParentResource': {'Name': 'SH01-CELL-01'}}
+    cell_parent = {'InstanceID': cell_id, 'Name': 'SH01-CELL-01', 'FactoryLevel': 2, 'ResolvedFactory': {'Name': 'SH01'}}
+
+    http_upd_eq = AsyncMock(side_effect=[json.dumps(RES_SWAGGER), '✅ PUT succeeded (HTTP 200, empty body).'])
+    reads_upd_eq = AsyncMock(side_effect=map(json.dumps, [
+        before_eq,
+        {'value': [{'InstanceID': cell_id, 'Name': 'SH01-CELL-01'}]},
+        cell_parent,
+        before_eq,
+        after_eq,
+    ]))
+    monkeypatch.setattr(fm, 'request', http_upd_eq)
+    monkeypatch.setattr(process_context, 'request', reads_upd_eq)
+    ok_upd_eq = run(fm.update_factory_hierarchy_node(eq_id, 'EQ-01', level='Equipment', factory_name='SH01', parent_name='SH01-CELL-01'))
+    assert ok_upd_eq['verified']
+    assert http_upd_eq.call_args_list[1].kwargs['body'] == {
+        'factoryLevel': 3, 'factory': None, 'parentResource': {'name': 'SH01-CELL-01'},
+    }
+
+    # Converting a Cell to Area clears parentResource=None and writes factory
+    before_area = {'InstanceID': area_id, 'Name': 'A-01', 'Factory': None, 'ResolvedFactory': {'Name': 'SH01'}, 'FactoryLevel': 2, 'ParentResource': {'Name': 'OLD-AREA'}}
+    after_area = {'InstanceID': area_id, 'Name': 'A-01', 'Factory': {'Name': 'SH01'}, 'FactoryLevel': 1, 'ParentResource': None}
+    http_upd_area = AsyncMock(side_effect=[json.dumps(RES_SWAGGER), '✅ PUT succeeded (HTTP 200, empty body).'])
+    reads_upd_area = AsyncMock(side_effect=map(json.dumps, [
+        before_area,
+        {'value': [{'InstanceID': ID, 'Name': 'SH01'}]},
+        before_area,
+        after_area,
+    ]))
+    monkeypatch.setattr(fm, 'request', http_upd_area)
+    monkeypatch.setattr(process_context, 'request', reads_upd_area)
+    ok_upd_area = run(fm.update_factory_hierarchy_node(area_id, 'A-01', level='Area', factory_name='SH01'))
+    assert ok_upd_area['verified']
+    assert http_upd_area.call_args_list[1].kwargs['body'] == {
+        'factoryLevel': 1, 'parentResource': None, 'factory': {'name': 'SH01'},
+    }
+
+    # Updating Equipment with Area(1) parent or mismatched factory fails before PUT
+    bad_parent_reads = AsyncMock(side_effect=map(json.dumps, [
+        before_eq,
+        {'value': [{'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY'}]},
+        {'InstanceID': area_id, 'Name': 'SH01-AREA-ASSY', 'FactoryLevel': 1, 'Factory': {'Name': 'SH01'}},
+    ]))
+    monkeypatch.setattr(process_context, 'request', bad_parent_reads)
+    bad_upd = run(fm.update_factory_hierarchy_node(eq_id, 'EQ-01', level='Equipment', parent_name='SH01-AREA-ASSY'))
+    assert bad_upd['submission_state'] == 'not_submitted' and 'Cell' in bad_upd['error']
+
+
+def test_list_factory_hierarchy_resolves_without_resource_filter(monkeypatch):
+    ent_id = '0000000000000001'
+    fac_id = '0000000000000002'
+    area_id = '00000000000000a1'
+    cell_id = '00000000000000c1'
+    eq_id = '00000000000000e1'
+    plain_id = '00000000000000f1'
+
+    calls = []
+
+    async def fake_read(method, path, *, params=None, **kwargs):
+        calls.append((method, path, params))
+        if path == '/api/Enterprises':
+            return json.dumps({'value': [{'InstanceID': ent_id, 'Name': 'RB'}]})
+        if path == '/api/Factories':
+            return json.dumps({'value': [{'InstanceID': fac_id, 'Name': 'SH01', 'Enterprise': None}]})
+        if path == f'/api/Factories/{fac_id}':
+            return json.dumps({'InstanceID': fac_id, 'Name': 'SH01', 'Enterprise': {'Name': 'RB'}})
+        if path == '/api/Resources':
+            return json.dumps({'value': [
+                {'InstanceID': area_id, 'Name': 'SH01-AREA-01'},
+                {'InstanceID': cell_id, 'Name': 'SH01-CELL-01'},
+                {'InstanceID': eq_id, 'Name': 'SH01-EQ-01'},
+                {'InstanceID': plain_id, 'Name': 'PLAIN-RES'},
+            ]})
+        details = {
+            f'/api/Resources/{area_id}': {
+                'InstanceID': area_id, 'Name': 'SH01-AREA-01', 'FactoryLevel': 1,
+                'Factory': {'Name': 'SH01'}, 'ResolvedFactory': {'Name': 'SH01'}, 'ParentResource': None,
+            },
+            f'/api/Resources/{cell_id}': {
+                'InstanceID': cell_id, 'Name': 'SH01-CELL-01', 'FactoryLevel': 2,
+                'Factory': None, 'ResolvedFactory': {'Name': 'SH01'}, 'ParentResource': {'Name': 'SH01-AREA-01'},
+            },
+            f'/api/Resources/{eq_id}': {
+                'InstanceID': eq_id, 'Name': 'SH01-EQ-01', 'FactoryLevel': 3,
+                'Factory': None, 'ResolvedFactory': {'Name': 'SH01'}, 'ParentResource': {'Name': 'SH01-CELL-01'},
+            },
+            f'/api/Resources/{plain_id}': {
+                'InstanceID': plain_id, 'Name': 'PLAIN-RES', 'FactoryLevel': None,
+                'Factory': None, 'ResolvedFactory': None, 'ParentResource': None,
+            },
+        }
+        return json.dumps(details[path])
+
+    monkeypatch.setattr(process_context, 'request', fake_read)
+    res = run(fm.list_factory_hierarchy(factory_name='SH01'))
+
+    res_list_calls = [p for (_, path, p) in calls if path == '/api/Resources']
+    assert len(res_list_calls) == 1
+    assert '$filter' not in (res_list_calls[0] or {})
+    assert [n['name'] for n in res['nodes']] == ['SH01-AREA-01', 'SH01-CELL-01', 'SH01-EQ-01']
+    assert all(n['factory'] == 'SH01' for n in res['nodes'])
+    tree_fac = res['tree'][0]['factories'][0]
+    assert res['tree'][0]['name'] == 'RB' and tree_fac['name'] == 'SH01'
+    area_node = tree_fac['children'][0]
+    assert area_node['name'] == 'SH01-AREA-01' and area_node['children'][0]['name'] == 'SH01-CELL-01'
+    assert area_node['children'][0]['children'][0]['name'] == 'SH01-EQ-01'
