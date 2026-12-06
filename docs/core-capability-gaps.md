@@ -32,6 +32,39 @@ Modeling 586 个分组、Shopfloor 249 个分组、Query 61 个分组；针对�
 - **G18 生产计时器**。可按计时器 ID 停止 Spec 或明确任务启动的过程计时器，并查询任务冻结、签名、培训和并行暂停限制。
 - **G20 单位及全局基础资料的扩展维护**。UOM 支持核查 16 类直接引用，已有引用或查询不完整时拦截删除。换算查询区分无记录和多条记录。
 
+## Modeling 配置能力清单
+
+本表按 24 个场景列出 152 类配置。
+新建、更新和删除使用目录工具。写入前可通过 `get_catalog_contract` 核对现场契约。
+详情默认使用 `get_catalog_item`，表中标明已有专用查询入口的场景。现场验收以最后一列及对应业务记录为准。
+
+| 场景 | 目录实体 | 已接入能力 | 现场验证与边界 |
+|---|---|---|---|
+| 现场及合规配置 | `PhysicalPositions`、`Sites`、`Teams`、`Terminals`、`NotificationTargets`、`EMailNotifications`、`RegulatoryAgencies`、`RegulatoryReportTypes`、`MasterDataCatalogs` | 目录工具维护现场位置、站点、班组、终端界面配置、通知目标与邮件配置、监管报告映射与时限，以及主数据目录的变更流程控制标志。 | 9 类均通过现场列表、计数和建模契约检查。监管机构、法规报告类型有详情样本，其余 7 类现场为空。站点口令使用服务端别名。配置写入、通知发送及监管报告提交的实际效果需分别验收。 |
+| 查询、追溯与报表配置 | `UserQueries`、`UserQueryGroups`、`OnlineQuerySetups`、`WhereUsedConfigs`、`HistoryViews`、`ReportTemplates`、`ReportMappingConfigs` | 目录工具查询和维护查询参数、查询组、反查明细、历史视图主线与显示字段、报表模板及映射。报表模板支持升版和设为当前版本。 | 7 类均通过现场列表和计数检查，用户查询、在线查询、历史视图和报表映射有详情样本。配置写入待现场验收。写入查询文本使用单条只读 SELECT，运行已保存查询使用 execute_user_query。报表模板维护文件元数据，文件上传待验证。 |
+| 培训与状态字典 | `TrainingRecordStatuses`、`OrderStatuses`、`MfgOrderTaskStatuses` | 目录工具查询、新建、修改和删除状态定义，支持培训状态权限和工单任务完成、失败标志。 | 字典写入待现场验收。TrainingRecordMaint 和 DelegationTaskMaint 可核对维护契约。培训记录写入及日期委托创建、改期、撤销仍需核实原生事件和业务校验。 |
+| 设备与称重状态配置 | `ResStatusCodeGroups`、`ResStatusReasonGroups`、`ScaleStatusCodes`、`ScaleStatusReasons`、`ReturnedEquipmentActions` | 目录工具维护状态码和原因组、称重状态码及原因、退回设备动作定义。可展开组成员、子组及继承成员，并按明确的状态子类型核对引用。 | 配置写入待现场验收。单设备直接保养关联沿用 ResourceActivation。AssignedMaintReqMaint、ResourceMaintReqMaint 和 MaintClassMaintReqMaint 可核对契约，维护类及设备组级联语义待验证。 |
+| 容器组与现场策略 | `ContainerGroups`、`DynamicNumberingRules`、`SmartScanRules` | 目录工具维护容器组、动态编号和扫描规则，可展开组成员、子组、排除项和扫描模式。 | 配置写入待现场验收。修改已有动态编号保留运行计数。 |
+| 自动冻结要求与质量原因 | `ContainerAutoHoldReqs`、`HoldReasons`、`LossReasons`、`LossReasonGroups` | 通过现有质量参考工具查询，通过目录工具维护自动冻结匹配条件及冻结、损失原因和损失原因组。配置写入待现场验收。 详情入口为 `get_quality_reference_details`。 | 验收状态见对应业务记录。 |
+| 普通编号规则 | `NumberingRules` | 现有编号工具查询，目录工具维护。新建显式指定初值，修改已有规则保留运行计数。 详情入口为 `get_numbering_rule`。 | 配置写入待现场验收。 |
+| 生产与物料原因及分组 | `IssueConditions`、`IssueReasons`、`IssueDifferenceReasons`、`RemovalReasons`、`ReplaceReasons`、`ScrapReasons`、`QtyAdjustReasons`、`PauseReasons`、`ReprintReasons`、`ShippingReasons`、`QtyAdjustReasonGroups`、`PauseReasonGroups`、`ShippingReasonGroups` | 目录工具维护生产原因及数量调整、暂停、发运原因组。生产原因列表沿用 list_production_reasons，配置写入待现场验收。 | 验收状态见对应业务记录。 |
+| 原生 SPC 图定义 | `SPCChartDefs` | 图定义使用现有质量参考工具查询，目录工具维护图及四类参数明细。隔离测试图仍使用专用入口。 详情入口为 `get_quality_reference_details`。 | 正式配置写入待现场验收，控制限实际采用情况由原生引擎结果核实。 |
+| 原生 SPC 图类型、规则、查询与连接 | `SPCChartTypes`、`SPCRules`、`SPCQueries`、`SPCConnections` | 目录工具查询和维护图类型参数、规则违例成员、查询参数和计算连接。连接口令使用服务端别名。 | 连接目录现场为空，正式写入及引擎运行待验收。SPCControls 列表和计数返回 MES 2424886，写入契约未核实图绑定或控制限生效语义。 |
+| 变更管理与变更包配置 | `ChangeMgtApplications`、`ChangeMgtSpecs`、`ChangeMgtWorkflows`、`CollaboratorTemplates`、`PackageCreationTemplates`、`PackageTypes`、`ChangePackagePriorities`、`ChangePackageReasons`、`ChangeStatusReasons` | 目录工具支持 9 类配置的列表、详情、创建、修改和删除。应用可展开通知及提醒，规范可展开角色和规则映射，工作流可展开步骤和路径，模板可展开协作者及目标系统。变更规范和工作流支持升版和设置当前版本。 | 配置写入待现场验收。实际变更包审批仍需核实独立事务契约。 |
+| 质量字典 | `Classifications`、`SubClassifications`、`PriorityLevels`、`Dispositions`、`QualityResolutionCodes`、`NCRFailureCodes`、`NCRCauseCodes`、`NCRResolutionCodes`、`NCRFailureTypes`、`FailureModes`、`FailureSeverities`、`FailureActionTypes` | 质量参考工具提供列表及详情，目录工具提供字段契约、新建、修改和删除。配置写入待现场验收。 详情入口为 `get_quality_reference_details`。 | 验收状态见对应业务记录。 |
+| 质量代码分组与流程模板 | `NCRFailureCodeGroups`、`NCRCauseCodeGroups`、`NCRResolutionCodeGroups`、`FailureModeGroups`、`FailureActionTypeGroups`、`PlanTemplates`、`PhaseTemplates`、`ActivityTemplateInvestigations`、`PlanTemplateDispositions`、`PhaseTemplateDispositions` | 目录工具独立查询和维护分组、计划、阶段、调查及处置模板。支持继承分组、流程明细、审批定义、检查表、规则和调查失效映射中对应实体的字段。 | 配置写入待现场验收。ProcessObjectTemplates 基类型列表及计数受 MES 2424886 阻塞，维护使用具体模板实体。 |
+| 审批模板与决策清单 | `ApprovalSheetTemplates`、`ApprovalDecisionLists` | 通过目录工具维护审批模板、审批条目、决策清单及决策项。查询可展开定义明细，已有明细支持按行增删改。 | 现场 Swagger、列表和计数可读，当前两个目录均为空，写入及非空明细待现场验收。审批分派和签批使用现有审批事务及其校验。 |
+| 业务流程与规则 | `BusinessProcessSpecs`、`BusinessProcessWorkflows`、`ActivitySpecs`、`ActivityWorkflows`、`BusinessRules`、`BusinessRuleHandlers`、`ScheduledBusinessRules`、`Actions`、`ActionRules`、`ActionCategories`、`SwitchingRules` | 通过目录工具独立查询、创建、修改和删除 11 类定义，展开流程步骤、规则数据、动作和切换明细。业务流程、活动和切换规则中的版本化对象可升版或设为当前版本。 | 现场已核对 Swagger 和只读列表。业务流程规格和工作流的原生维护需 MES 授权，配置写入待现场验收。规则运行和调度状态由 MES 管理。 |
+| 工艺与作业指导 | `ElectronicProcedures`、`TaskLists`、`MfgOrderProcedures`、`MfgOrderTaskLists` | 维护作业指导、任务清单、前置任务和固定版本引用，支持明细增量及升版。 | 验收状态见对应业务记录。 |
+| 排程路线与工序配置 | `SchedulingRoutes`、`ERPRoutes`、`BillOfProcesses`、`ProductionProcesses` | 维护排程和 ERP 路线、路线步骤、工序覆盖项及生产过程定义。 | ProductionProcesses 列表和计数受 MES 错误 2424886 阻塞，按 ID 读取也受权限限制。 |
+| 换型与设备保养 | `Setups`、`SetupAccesses`、`MaintenanceClasses`、`MaintenanceReasons`、`DateReqs`、`RecurringDateReqs`、`ThruputReqs` | 维护换型、保养类别与原因、日期／周期／吞吐保养要求及检查表。 | 验收状态见对应业务记录。 |
+| 载具、工装与称重 | `Carriers`、`CarrierFamilies`、`CarrierGroups`、`CarrierStatusCodes`、`CarrierStatusReasons`、`Tools`、`ToolPlans`、`ToolGroups`、`ToolFamilies`、`Scales`、`ScaleGroups`、`ScaleFamilies` | 维护资源族、组成员、载具状态原因、工装计划及称重单位与范围。 | 验收状态见对应业务记录。 |
+| 质量模板 | `ChecklistTemplates`、`ResponseSets`、`ProcessModelTemplates`、`ActivityTemplates`、`TriageSpecs` | 维护检查表、响应选项、流程和活动规则，以及分流配置。 | 分流自动路由、CAR 要求、流程指派和嵌套审批表写入尚未接入。 |
+| 人员、权限与电子签名 | `Employees`、`EmployeeGroups`、`Roles`、`RolePermissionses`、`ESigRequirements`、`ESigRoleGroups`、`ESigMeanings` | 维护员工角色、组成员、权限、签名要求、协签角色及签名含义。 | RolePermissionses 按 ID 读取受 MES 权限错误 13369354 阻塞，更新和删除待有权限的账号验收。 |
+| 订单、发运与标签 | `SalesOrders`、`Customers`、`Vendors`、`OrderTypes`、`Owners`、`ShipmentDestinations`、`ShipmentDestinationGrps`、`PrinterLabelDefinitions`、`PrintQueues` | 维护销售订单、客户联系人、供应商物料、发运目的地及标签与打印队列配置。 | 验收状态见对应业务记录。 |
+| 培训与现场基础配置 | `TrainingReqGroups`、`ShopFloorSettingses`、`StartReasons`、`ReleaseReasons` | 维护培训要求组与继承成员、现场默认路线与层级、开工及释放原因。 | 员工培训记录可查询，写入尚未接入。 |
+| 维修工单建模 | `JobOrders`、`JobModels`、`JobStages`、`JobControls`、`JobCauseCodes`、`JobSymptomCodes` | 维护维修工单、模型阶段与转换、设备和技术员清单、原因码及现象码。 | JobControls 列表和计数返回 2424886，按 ID 读取返回 13369354。现场开单、派工、计时和完工事务尚未接入。 |
+
 ## 本次 Swagger 扩展
 
 以下 Modeling 对象可使用 `list_catalog_items`、`get_catalog_item`、`create_catalog_item`、`update_catalog_item` 和 `delete_catalog_item`，按现场契约维护。版本化对象也可使用 `revise_catalog_item`。新增写入待现场验收。
@@ -42,8 +75,6 @@ Modeling 586 个分组、Shopfloor 249 个分组、Query 61 个分组；针对�
 | 配方 | `MasterRecipes`、`Recipes`、`RecipeLists` |
 | 派工和维修字典 | `DispatchRules`、`JobRepairCodes` |
 | 培训 | `TrainingRequirements`、`TrainingPlans` |
-| 查询、追溯与报表配置 | `UserQueries`、`UserQueryGroups`、`OnlineQuerySetups`、`WhereUsedConfigs`、`HistoryViews`、`ReportTemplates`、`ReportMappingConfigs` |
-| 现场及合规配置 | `PhysicalPositions`、`Sites`、`Teams`、`Terminals`、`NotificationTargets`、`EMailNotifications`、`RegulatoryAgencies`、`RegulatoryReportTypes`、`MasterDataCatalogs` |
 
 站点创建和口令轮换通过 `password_secret` 传入别名。服务端以 `CAMSTAR_SITE_PASSWORD_<别名>` 读取口令，并通过验证证书的 Modeling HTTPS 提交。使用内部签发证书的部署可通过 `CAMSTAR_SITE_CA_FILE` 指定信任链。
 

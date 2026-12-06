@@ -48,6 +48,29 @@ def render_gap_table(report):
     return lines
 
 
+def render_modeling_overview(report):
+    areas = report.get('modeling_overview', [])
+    if not areas:
+        return []
+    entities = {entity for area in areas for entity in area['entities']}
+    lines = ['## Modeling 配置能力清单', '',
+             f'本表按 {len(areas)} 个场景列出 {len(entities)} 类配置。',
+             '新建、更新和删除使用目录工具。写入前可通过 `get_catalog_contract` 核对现场契约。',
+             '详情默认使用 `get_catalog_item`，表中标明已有专用查询入口的场景。'
+             '现场验收以最后一列及对应业务记录为准。', '',
+             '| 场景 | 目录实体 | 已接入能力 | 现场验证与边界 |',
+             '|---|---|---|---|']
+    for area in areas:
+        names = '、'.join(f'`{name}`' for name in area['entities'])
+        summary = area['summary']
+        if detail_tool := area.get('detail_tool'):
+            summary += f' 详情入口为 `{detail_tool}`。'
+        limits = area.get('limitation', '验收状态见对应业务记录。')
+        cells = (area['title'], names, summary, limits)
+        lines.append('| ' + ' | '.join(cell.replace('|', r'\|') for cell in cells) + ' |')
+    return lines + ['']
+
+
 def render_document(report):
     good = sum(c.get('http_status') == 200 and 'operations' in c for c in report['contracts'].values())
     lines = ['# 核心能力缺口与支持边界', '',
@@ -63,7 +86,7 @@ def render_document(report):
         '- [机器可读盘点及契约证据](core-capability-gaps.json)：保留目录分组、HTTP状态、相对地址、方法、请求schema字段/只读字段和响应摘要哈希。',
         '- `python scripts/audit_core_capability_gaps.py`：重新读取现场Swagger并更新本文及JSON；支持状态和优先级仍须随实现人工复核。',
         '- P1：生产/质量闭环优先候选；P2：扩展能力候选。优先级为本次建议，未自动排期。', '']
-    lines += render_review_summary(report) + render_gap_table(report)
+    lines += render_review_summary(report) + render_modeling_overview(report) + render_gap_table(report)
     lines += ['', '## 每项契约与后续验证', '']
     for g in report['gaps']:
         lines += [f"### {g['id']} {g['title']}", '',

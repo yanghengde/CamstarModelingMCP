@@ -9,28 +9,28 @@
       "groups": ["material", "resource", "quality"],
       "entities": ["PhysicalPositions", "Sites", "Teams", "Terminals", "NotificationTargets", "EMailNotifications", "RegulatoryAgencies", "RegulatoryReportTypes", "MasterDataCatalogs"],
       "summary": "目录工具维护现场位置、站点、班组、终端界面配置、通知目标与邮件配置、监管报告映射与时限，以及主数据目录的变更流程控制标志。",
-      "limitation": "现场配置写入待验收。站点口令使用服务端别名。通知发送、监管报告提交和主数据流程执行走各自的业务事务。"
+      "limitation": "9 类均通过现场列表、计数和建模契约检查。监管机构、法规报告类型有详情样本，其余 7 类现场为空。站点口令使用服务端别名。配置写入、通知发送及监管报告提交的实际效果需分别验收。"
     },
     {
       "title": "查询、追溯与报表配置",
       "groups": ["material", "query"],
       "entities": ["UserQueries", "UserQueryGroups", "OnlineQuerySetups", "WhereUsedConfigs", "HistoryViews", "ReportTemplates", "ReportMappingConfigs"],
       "summary": "目录工具查询和维护查询参数、查询组、反查明细、历史视图主线与显示字段、报表模板及映射。报表模板支持升版和设为当前版本。",
-      "limitation": "配置写入待现场验收。写入查询文本使用单条只读 SELECT。报表模板仅维护文件元数据，映射中的报表模板字段保留原生字符串。已保存查询由 execute_user_query 执行。"
+      "limitation": "7 类均通过现场列表和计数检查，用户查询、在线查询、历史视图和报表映射有详情样本。配置写入待现场验收。写入查询文本使用单条只读 SELECT，运行已保存查询使用 execute_user_query。报表模板维护文件元数据，文件上传待验证。"
     },
     {
       "title": "培训与状态字典",
       "groups": ["material", "resource", "mfgorder"],
       "entities": ["TrainingRecordStatuses", "OrderStatuses", "MfgOrderTaskStatuses"],
       "summary": "目录工具查询、新建、修改和删除状态定义，支持培训状态权限和工单任务完成、失败标志。",
-      "limitation": "字典写入待现场验收。培训记录和日期委托可核对维护契约，实际记录写入及事件校验仍待验证。"
+      "limitation": "字典写入待现场验收。TrainingRecordMaint 和 DelegationTaskMaint 可核对维护契约。培训记录写入及日期委托创建、改期、撤销仍需核实原生事件和业务校验。"
     },
     {
       "title": "设备与称重状态配置",
       "groups": ["material", "resource"],
       "entities": ["ResStatusCodeGroups", "ResStatusReasonGroups", "ScaleStatusCodes", "ScaleStatusReasons", "ReturnedEquipmentActions"],
       "summary": "目录工具维护状态码和原因组、称重状态码及原因、退回设备动作定义。可展开组成员、子组及继承成员，并按明确的状态子类型核对引用。",
-      "limitation": "实际配置写入待现场验收。单设备建立或移除直接保养关联沿用 ResourceActivation，三类建模关联服务可查契约，维护类和设备组级联语义待验证。"
+      "limitation": "配置写入待现场验收。单设备直接保养关联沿用 ResourceActivation。AssignedMaintReqMaint、ResourceMaintReqMaint 和 MaintClassMaintReqMaint 可核对契约，维护类及设备组级联语义待验证。"
     },
     {
       "title": "容器组与现场策略",
@@ -51,7 +51,8 @@
       "groups": ["material", "reference", "container"],
       "entities": ["NumberingRules"],
       "detail_tool": "get_numbering_rule",
-      "summary": "现有编号工具查询，目录工具维护。新建显式指定初值，修改已有规则保留运行计数。"
+      "summary": "现有编号工具查询，目录工具维护。新建显式指定初值，修改已有规则保留运行计数。",
+      "limitation": "配置写入待现场验收。"
     },
     {
       "title": "生产与物料原因及分组",
