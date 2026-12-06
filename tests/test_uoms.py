@@ -42,6 +42,71 @@ def test_unit_usage_reports_each_independent_source(monkeypatch):
         assert ID in call.args[0]
 
 
+def test_extended_usage_covers_reference_columns_and_reports_inaccessible_sources(monkeypatch):
+    from tools import production_reporting
+
+    mock(monkeypatch, [row()])
+
+    async def query(sql):
+        if 'FROM Product WHERE' in sql:
+            assert all(f"{column}='{ID}'" in sql for column in ('StdStartUOMId', 'StdStartUOM2Id', 'UOM2Id'))
+            return [{'ReferenceCount': '2'}]
+        if 'FROM A_ResourceBOMMaterialListItem WHERE' in sql:
+            raise ValueError('资源BOM引用不可读')
+        return [{'ReferenceCount': '0'}]
+
+    read = AsyncMock(side_effect=query)
+    monkeypatch.setattr(production_reporting, 'query_rows', read)
+    usage = json.loads(asyncio.run(uoms.get_uom(ID, True, 'extended')))['usage']
+    assert usage['scope'] == 'extended' and usage['counts']['products'] == 2
+    assert usage['counts']['sample_data_points'] == 0
+    assert usage['errors'] == {'resource_bom_materials': '资源BOM引用不可读'}
+    assert not usage['complete_for_checked_sources'] and not usage['covers_all_mes_references']
+    assert read.await_count == len(uoms.EXTENDED_UOM_REFERENCES)
+
+
+def test_delete_uom_blocks_known_product_reference(monkeypatch):
+    request = mock(monkeypatch, [row()])
+    usage = AsyncMock(return_value={'counts': {'products': 1, 'containers': 0}, 'errors': {}})
+    monkeypatch.setattr(uoms, '_uom_usage', usage)
+    result = json.loads(asyncio.run(uoms.delete_uom(ID, 'V')))
+    assert result['blocking_references'] == {'products': 1}
+    assert result['submission_state'] == 'not_submitted'
+    request.assert_awaited_once()
+
+
+def test_delete_uom_rechecks_identity_after_usage_read(monkeypatch):
+    request = mock(monkeypatch, [row(ChangeCount=1), row(ChangeCount=2)])
+    monkeypatch.setattr(uoms, '_uom_usage', AsyncMock(return_value={
+        'counts': {'products': 0}, 'errors': {}, 'complete_for_checked_sources': True,
+    }))
+    result = json.loads(asyncio.run(uoms.delete_uom(ID, 'V')))
+    assert result['submission_state'] == 'not_submitted' and '版本变化' in result['error']
+    assert [call.args[0] for call in request.await_args_list] == ['GET', 'GET']
+
+
+def test_delete_uom_unknown_references_do_not_submit(monkeypatch):
+    request = mock(monkeypatch, [row()])
+    monkeypatch.setattr(uoms, '_uom_usage', AsyncMock(return_value={
+        'counts': {'containers': 0}, 'errors': {'products': '不可读'}, 'complete_for_checked_sources': False,
+    }))
+    result = json.loads(asyncio.run(uoms.delete_uom(ID, 'V')))
+    assert result['submission_state'] == 'not_submitted' and '引用检查未完整' in result['error']
+    request.assert_awaited_once()
+
+
+@pytest.mark.parametrize('number,state', [(0, 'no_matching_record'), (2, 'multiple_records')])
+def test_conversion_states_preserve_direction_and_do_not_calculate(monkeypatch, number, state):
+    from tools import production_reporting
+    target = '0008de8000000003'
+    mock(monkeypatch, [{'value': [row()]}, {'value': [{'InstanceID': target, 'Name': 'mV'}]}])
+    query = AsyncMock(return_value=[{'FromUOMId': ID, 'ToUOMId': target, 'ParentId': ID}] * number)
+    monkeypatch.setattr(production_reporting, 'query_rows', query)
+    result = json.loads(asyncio.run(uoms.get_uom_conversion('V', 'mV', ID)))
+    assert result['configuration_state'] == state and result['complete']
+    assert result['configuration_parent_id'] == ID and result['calculation_performed'] is False
+
+
 def test_create_checks_name_and_verifies_fields(monkeypatch):
     request = mock(monkeypatch, [{'value': []}, '✅ POST succeeded', {'value': [row()]}, row()])
     result = json.loads(asyncio.run(uoms.create_uom('V', description='Voltage')))

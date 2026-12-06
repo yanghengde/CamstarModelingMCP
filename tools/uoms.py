@@ -1,12 +1,36 @@
 """UOM master data, verified against the archived Modeling UOM Swagger."""
 import json
 import re
+from typing import Literal
 from urllib.parse import quote
 
 from tools import mcp
 from core.http_client import request
 from core.modeling_payload import build_update_payload
 from tools.modeling_details import raw_json, _has_next_link
+
+
+DIRECT_UOM_REFERENCES = {
+    'containers': ('Container', ('UOMId', 'UOM2Id')),
+    'manufacturing_orders': ('MfgOrder', ('UOMId', 'UOM2Id')),
+    'conversions': ('isUOMConversion', ('FromUOMId', 'ToUOMId')),
+}
+EXTENDED_UOM_REFERENCES = {
+    **DIRECT_UOM_REFERENCES,
+    'products': ('Product', ('StdStartUOMId', 'StdStartUOM2Id', 'UOM2Id')),
+    'bom_materials': ('BOMMaterialListItem', ('UOMId', 'UOM2Id')),
+    'resource_bom_materials': ('A_ResourceBOMMaterialListItem', ('UOMId', 'UOM2Id')),
+    'product_materials': ('ProductMaterialListItem', ('UOMId', 'UOM2Id')),
+    'order_materials': ('MfgOrderMaterialListItem', ('UOMId', 'UOM2Id')),
+    'container_materials': ('ContainerMaterialListItem', ('UOMId', 'UOM2Id')),
+    'recipe_materials': ('RecipeMaterialListItem', ('UOMId', 'UOM2Id')),
+    'data_points': ('DataPoint', ('UOMId',)),
+    'sample_data_points': ('SampleDataPoint', ('UOMId',)),
+    'resources': ('ResourceDef', ('UOMId',)),
+    'maintenance_requirements': ('MaintenanceReq', ('UOMId', 'UOM2Id')),
+    'manufacturing_lots': ('MfgLot', ('UOMId',)),
+    'sales_orders': ('SalesOrder', ('UOM2Id',)),
+}
 
 
 def _name(value):
@@ -93,7 +117,11 @@ async def get_uom_conversion(from_uom: str, to_uom: str, configuration_parent_id
         if any(row.get('FromUOMId') != from_id or row.get('ToUOMId') != to_id
                or configuration_parent_id is not None and row.get('ParentId') != configuration_parent_id for row in rows):
             raise ValueError('换算配置的单位方向或所属对象未匹配。')
+        state = ('truncated' if len(rows) > 100 else 'multiple_records' if len(rows) > 1
+                 else 'single_record' if rows else 'no_matching_record')
         return raw_json({'source': 'MES isUOMConversion', 'from_uom_id': from_id, 'to_uom_id': to_id,
+                         'configuration_parent_id': configuration_parent_id,
+                         'configuration_state': state, 'complete': len(rows) <= 100,
                          'rows': rows[:100], 'truncated': len(rows) > 100,
                          'calculation_performed': False, 'note': '返回原生配置值，换算算法及舍入语义仍需现场核实。'})
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -133,37 +161,35 @@ async def list_uoms(name_contains: str = '', offset: int = 0, limit: int = 20) -
         return raw_json({'error': str(exc)})
 
 
-async def _uom_usage(instance_id):
+async def _uom_usage(instance_id, *, scope='direct'):
     from tools.production_reporting import query_rows
 
     _key(instance_id)
-    sources = {
-        'containers': ('Container', 'UOMId', 'UOM2Id'),
-        'manufacturing_orders': ('MfgOrder', 'UOMId', 'UOM2Id'),
-        'conversions': ('isUOMConversion', 'FromUOMId', 'ToUOMId'),
-    }
+    sources = {'direct': DIRECT_UOM_REFERENCES, 'extended': EXTENDED_UOM_REFERENCES}.get(scope)
+    if sources is None:
+        raise ValueError('usage_scope 须为 direct 或 extended。')
     counts = {}
     errors = {}
-    for label, (table, primary, secondary) in sources.items():
+    for label, (table, columns) in sources.items():
         try:
+            conditions = ' OR '.join(f"{column}='{instance_id}'" for column in columns)
             rows = await query_rows(
-                f"SELECT COUNT_BIG(*) AS ReferenceCount FROM {table} "
-                f"WHERE {primary}='{instance_id}' OR {secondary}='{instance_id}'"
+                f"SELECT COUNT_BIG(*) AS ReferenceCount FROM {table} WHERE {conditions}"
             )
             value = rows[0].get('ReferenceCount') if len(rows) == 1 else None
             if type(value) is int and value >= 0 or isinstance(value, str) and value.isascii() and value.isdecimal():
                 counts[label] = int(value)
             else:
                 raise ValueError('MES 未返回可核实的引用计数。')
-        except ValueError as exc:
+        except (ValueError, TypeError, AttributeError) as exc:
             errors[label] = str(exc)
-    return {'counts': counts, 'errors': errors, 'complete_for_checked_sources': not errors,
+    return {'scope': scope, 'counts': counts, 'errors': errors, 'complete_for_checked_sources': not errors,
             'covers_all_mes_references': False}
 
 
 @mcp.tool
-async def get_uom(key: str, include_usage: bool = False) -> str:
-    """按单位名称或实际 InstanceID 查询 UOM。include_usage 可核对容器、工单及换算配置的直接引用。"""
+async def get_uom(key: str, include_usage: bool = False, usage_scope: Literal['direct','extended'] = 'direct') -> str:
+    """按名称或 InstanceID 查询单位。include_usage=true 核对直接引用，usage_scope=extended 追加产品、BOM、物料清单、配方、采集、设备等对象。每项分别报告查询失败。"""
     try:
         key = _name(key)
         raw = await request('GET', '/api/UOMs/' + quote(key, safe=''), response_formatter=raw_json)
@@ -174,7 +200,7 @@ async def get_uom(key: str, include_usage: bool = False) -> str:
         _key(actual)
         if key.casefold() not in (actual.casefold(), str(unit.get('Name', '')).casefold()):
             raise ValueError('单位回读身份与查询不一致。')
-        return raw_json({'data': unit, 'usage': await _uom_usage(actual)})
+        return raw_json({'data': unit, 'usage': await _uom_usage(actual, scope=usage_scope)})
     except ValueError as exc:
         return raw_json({'error': str(exc)})
 
@@ -244,7 +270,7 @@ async def update_uom(key: str, expected_name: str, name: str | None = None,
 
 @mcp.tool
 async def delete_uom(key: str, expected_name: str) -> str:
-    """删除明确的 UOM 实例。先核对当前名称及锁定状态，引用完整性由 MES 校验，提交后检查原 ID。"""
+    """删除明确的 UOM 实例。先核对身份、锁定状态及已接入的扩展引用。已知引用拦截，MES 做最终引用校验，提交后按原 ID 核对。"""
     result = {'operation': 'delete_uom', 'instance_id': key, 'submission_state': 'not_submitted', 'verified': False}
     try:
         _key(key)
@@ -253,6 +279,17 @@ async def delete_uom(key: str, expected_name: str) -> str:
             raise ValueError('expected_name 与当前单位名称不符。')
         if before.get('IsFrozen') is not False or before.get('InstanceLocked') is not False:
             raise ValueError('单位已冻结、被锁定或状态未知。')
+        usage = await _uom_usage(key, scope='extended')
+        result['usage'] = usage
+        references = {source: count for source, count in usage['counts'].items() if count}
+        if references:
+            result['blocking_references'] = references
+            raise ValueError('检测到单位的现有直接引用。')
+        if not usage['complete_for_checked_sources']:
+            raise ValueError('引用检查未完整完成，无法核对删除前的影响。')
+        current = await _read(key)
+        if any(current.get(field) != before.get(field) for field in ('Name', 'IsFrozen', 'InstanceLocked', 'ChangeCount')):
+            raise ValueError('引用核查期间单位名称、锁定状态或版本变化，请重新读取。')
     except (ValueError, TypeError) as exc:
         return raw_json({**result, 'error': str(exc)})
 

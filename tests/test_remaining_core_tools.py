@@ -25,13 +25,16 @@ def test_new_tools_and_catalog_entities_register():
 
 def test_uom_requires_matched_identity_and_readback(monkeypatch):
     original = {'InstanceID': ID, 'Name': 'EACH', 'IsFrozen': False, 'InstanceLocked': False}
-    service = AsyncMock(side_effect=[json.dumps(original), json.dumps(original),
+    service = AsyncMock(side_effect=[json.dumps(original), json.dumps(original), json.dumps(original),
                                     '✅ DELETE succeeded (HTTP 204, empty body).',
                                     '❌ HTTP 404 Error\n'])
     monkeypatch.setattr(uoms, 'request', service)
+    usage = AsyncMock(return_value={'counts': {}, 'errors': {}, 'complete_for_checked_sources': True})
+    monkeypatch.setattr(uoms, '_uom_usage', usage)
     assert run(uoms.delete_uom(ID, 'BOX'))['submission_state'] == 'not_submitted'
     assert run(uoms.delete_uom(ID, 'EACH'))['verified']
-    assert [call.args[0] for call in service.call_args_list] == ['GET', 'GET', 'DELETE', 'GET']
+    assert [call.args[0] for call in service.call_args_list] == ['GET', 'GET', 'GET', 'DELETE', 'GET']
+    usage.assert_awaited_once_with(ID, scope='extended')
 
 
 def test_auxiliary_plan_is_single_use_and_uses_fixed_service(monkeypatch, tmp_path):
