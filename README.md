@@ -55,6 +55,7 @@
 | 单容器和批检验 | 准备计数或测量检验，读取任务和历史。支持全检转换、测量扣量核对、整批处置计划和独立关联事件计划 | 计数扣量及累计已完成限定现场验收。全检、测量和整批处置新流程待验收；关联事件正向验收曾被权限拒绝 |
 | 数量损失与批处置 | 基础单/双单位损失、同产品单位步骤的父子树与跟踪载具损失、无载具层级叶容器双单位部分扣量。可准备整批返工或执行受限原生抽样批报废 | 父子及载具损失和多成员抽样批报废已有现场验收。层级双单位扩展及返工仍有待验收项，真实 Batch 的 ChangeQty 受原生限制 |
 | 原始趋势与本地 SPC | 从 MES 原始采集历史读取参数趋势；本地计算 I-MR、Xbar-R 和 p/np/c/u 图，按对应基线/控制配置分析信号并显示聊天图表；诊断原生 SPC 配置，准备受限注释/违例计划及独立测试模型 | 原始趋势不判异；本地分析不等于原生引擎结果。原生计算链、有效控制限、正式登记和自动处置尚未完成闭环；注释准备仍会被缺少签名回显拦截，测试模型及显示设置不等于原生已出图 |
+| 原生 SPC 配置 | 目录工具维护 `SPCChartDefs`、`SPCChartTypes`、`SPCRules`、`SPCQueries`、`SPCConnections`。图定义使用 `get_quality_reference_details(kind=spc_chart, include_details=true)` 查询参数和自定义列 | 实际配置写入待现场验收。`SPCControls` 仅提供契约核对。配置与原生生效证据见 [SPC 历史与诊断](docs/quality-spc-history.md) |
 
 主要能力入口：`prepare_nonconformance_report`、`prepare_quality_approval_decision`、`prepare_quality_approval_delegation`、`prepare_container_inspection`、`prepare_related_container_quantity_loss`、`prepare_sampling_lot_scrap`、`get_spc_parameter_trend`、`analyze_spc_history`。详见[质量完成清单](docs/quality-completion-plan.md)、[数量损失](docs/quantity-loss-complex.md)、[批报废](docs/lot-scrap-completion.md)、[SPC 状态](docs/c6-completion-status.md)。
 

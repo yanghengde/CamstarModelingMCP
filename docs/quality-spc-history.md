@@ -22,7 +22,11 @@
 
 ## 现场与写入证据
 
-`get_spc_native_readiness` 分别报告图、图类型、规则、查询及原始采集历史是否可见、为空或不可用。2026-11-04 现场读取确认上述五类数据为空。原始点、区间和注释查询均通过现场只读检查。当前部署没有可供完整联调的原始采集序列。单独的 `SPCControls` 集合查询返回非持久名称字段错误，因此其状态未用于推断控制限。
+`get_spc_native_readiness` 分别报告图、图类型、规则、查询及原始采集历史是否可见、为空或不可用。2026-11-04 现场读取确认上述五类数据为空。原始点、区间和注释查询均通过现场只读检查。
+
+正式 SPC 配置使用 `get_catalog_contract` 和目录工具维护。图参数通过 `get_quality_reference_details(kind=spc_chart, include_details=true)` 展开。新建或轮换 `SPCConnections` 时，服务端以 `CAMSTAR_SPC_CONNECTION_PASSWORD_<别名>` 环境变量保存口令，MCP 调用只传 `password_secret` 别名。口令提交使用验证证书的 Modeling HTTPS，私有 CA 可通过 `CAMSTAR_SPC_CA_FILE` 配置。列表及详情返回连接身份与配置标志，口令回执和读回均使用脱敏结果。
+
+现场 `SPCControls` 列表和计数返回 MES 2424886，数据库元数据无 `SPCControl` 或 `A_SPCControl` 持久表。实体契约没有图引用或控制限字段。已保存的图参数位于 `SPCChartParams`，由 `ParentId` 关联 `SPCChartDef`。现有诊断可读取这些候选值，以及 `ProcessSPCChartDynamicParams` 的参数解析回显。控制限实际生效仍需原生引擎结果核实。
 
 标准模型的 `InlineSPC_Execute` 会调用外部 SPC 引擎，随后可能登记违例、冻结容器或调整设备状态。配置可见与否只是前置诊断。现场引擎、编译规则、有效控制限和自动处置尚缺端到端契约与非空现场验收。
 

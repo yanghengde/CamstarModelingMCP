@@ -48,6 +48,106 @@ def test_catalog_registration_and_routing():
             {'role': 'user', 'content': f'维护 {entity}'},
         ])}
         assert {'get_catalog_contract', 'update_catalog_item'} <= names
+    for entity in catalog.spc.SERVICES:
+        names = {item['function']['name'] for item in select_tools(tools, [
+            {'role': 'user', 'content': f'维护 {entity}'},
+        ])}
+        assert {'get_catalog_contract', 'update_catalog_item', 'get_quality_reference_details'} <= names
+
+
+def test_spc_chart_uses_existing_quality_reads_and_controls_remain_contract_only():
+    from tools import quality
+
+    def choices(annotation):
+        return {option for arg in catalog.get_args(annotation) for option in catalog.get_args(arg)}
+
+    assert quality.REFERENCES['spc_chart'][0] == 'SPCChartDefs'
+    assert 'SPCChartDefs' in catalog.WRITABLE_CATALOG_ENTITIES
+    assert 'SPCChartDefs' not in choices(catalog.BrowsableEntity) | choices(catalog.DetailEntity)
+    assert 'SPCControls' in choices(catalog.CatalogEntity)
+    assert 'SPCControls' not in catalog.WRITABLE_CATALOG_ENTITIES
+
+
+def test_spc_chart_detail_expands_existing_reference_view(monkeypatch):
+    from tools import quality
+
+    root = {'InstanceID': ID, 'Name': 'Formal chart'}
+    fields = tuple(catalog.spc.COLLECTIONS['SPCChartDefs'].values())
+    reads = AsyncMock(side_effect=[json.dumps(root), json.dumps({**root, **dict.fromkeys(fields, [])})])
+    monkeypatch.setattr(process_context, 'request', reads)
+    result = run(quality.get_quality_reference_details('spc_chart', instance_id=ID, include_details=True))
+    assert result['complete'] and all(result['data'][field] == [] for field in fields)
+    assert reads.await_args.kwargs['params'] == {'$expand': ','.join(fields)}
+
+
+def test_spc_chart_rejects_binding_isolated_rule_artifacts(monkeypatch):
+    resolve = AsyncMock(return_value={'name': 'CDX-C6-MODEL-T1-RULES', 'instanceId': ID})
+    monkeypatch.setattr(catalog, '_resolve_catalog_reference', resolve)
+    with pytest.raises(ValueError, match='隔离'):
+        asyncio.run(catalog._check_catalog_references('SPCChartDefs', {'spcRules': {'instanceId': ID}}))
+    assert resolve.await_args.args[1] == 'SPCRules'
+
+
+def spc_connection_contract(method):
+    string = {'type': 'string'}
+    schema = {'type': 'object', 'required': ['name', 'dsn', 'username', 'password'],
+              'properties': dict.fromkeys(('name', 'dsn', 'username', 'password'), string)}
+    op = {'requestBody': {'content': {'application/json': {'schema': schema}}}}
+    path = '/api/SPCConnections' + ('/{key}' if method == 'PUT' else '')
+    return method, path, op, {}
+
+
+def test_spc_connection_requires_alias_and_rejects_raw_password():
+    fields = {'Name': 'Engine', 'DSN': 'DataSource', 'Username': 'spc'}
+    contract = spc_connection_contract('POST')
+    with pytest.raises(ValueError, match='password_secret'):
+        catalog._body('SPCConnections', fields, contract, require_fields=True)
+    with pytest.raises(ValueError, match='口令'):
+        catalog._body('SPCConnections', {**fields, 'Password': 'plaintext'}, contract, require_fields=True)
+    result = catalog._body('SPCConnections', fields, contract, require_fields=True, password_secret='ENGINE')
+    assert result == {'name': 'Engine', 'dsn': 'DataSource', 'username': 'spc'}
+
+
+def test_spc_connection_credential_write_uses_verified_transport_and_discards_echo(monkeypatch):
+    from contextlib import asynccontextmanager
+    import ssl
+    import httpx
+
+    sent = AsyncMock(return_value=httpx.Response(200, json={'Password': 'example-password'}))
+
+    @asynccontextmanager
+    async def client(**kwargs):
+        assert kwargs['verify'].verify_mode == ssl.CERT_REQUIRED
+        assert kwargs['verify'].check_hostname and kwargs['follow_redirects'] is False
+        yield type('MockClient', (), {'request': sent})()
+
+    monkeypatch.setattr(catalog.spc, 'CAMSTAR_BASE_URL', 'https://testserver/Modeling')
+    monkeypatch.setattr(catalog.spc, 'get_headers', lambda: {})
+    monkeypatch.setattr(catalog.spc.httpx, 'AsyncClient', client)
+    monkeypatch.setenv('CAMSTAR_SPC_CONNECTION_PASSWORD_ENGINE', 'example-password')
+    monkeypatch.delenv('CAMSTAR_SPC_CA_FILE', raising=False)
+    reply = asyncio.run(catalog.spc.submit_with_password('POST', '/api/SPCConnections', {'name': 'Engine'}, 'ENGINE'))
+    assert reply == '{}'
+    assert sent.await_count == 1 and sent.await_args.kwargs['json']['password'] == 'example-password'
+    with pytest.raises(ValueError, match='别名'):
+        asyncio.run(catalog.spc.submit_with_password('POST', '/api/SPCConnections', {}, '../ENGINE'))
+
+
+def test_spc_connection_results_only_report_noncredential_configuration(monkeypatch):
+    metadata = {field: None for field in (*catalog.spc.CONNECTION_PUBLIC_FIELDS, *catalog.spc.CONNECTION_SETTING_FIELDS)}
+    metadata.update(InstanceID=ID, Name='Engine', DSN='InternalDSN', Username='LocalUser',
+                    SPCApiUrl='https://internal', Password='existing-password')
+    reads = AsyncMock(return_value=json.dumps(metadata))
+    write = AsyncMock(return_value='{}')
+    monkeypatch.setattr(process_context, 'request', reads)
+    monkeypatch.setattr(catalog.spc, 'submit_with_password', write)
+    monkeypatch.setattr(catalog, '_contract', AsyncMock(return_value=spc_connection_contract('PUT')))
+    result = run(catalog.update_catalog_item('SPCConnections', ID, 'Engine', {}, password_secret='ENGINE'))
+    assert result['submission_state'] == 'acknowledged' and not result['credential_readback_verified']
+    assert result['readback']['configured'] == {'DSN': True, 'Username': True, 'SPCApiUrl': True}
+    assert all(value not in json.dumps(result) for value in ('existing-password', 'InternalDSN', 'LocalUser'))
+    assert 'Password' not in reads.await_args.kwargs['params']['$select']
+    assert write.await_args.args[-1] == 'ENGINE'
 
 
 def test_change_package_creation_template_resolves_objects_in_correct_catalogs(monkeypatch):

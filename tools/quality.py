@@ -4,6 +4,7 @@ import re
 from typing import Literal
 
 from tools import mcp
+from tools.spc_modeling import CONTROL_NOTE
 from tools.boms import encode,bom_ref
 from tools.modeling_details import raw_json,_has_next_link
 from tools.process_context import ReadContext
@@ -33,8 +34,7 @@ REFERENCES={
 }
 SPC_CONTROL_GUIDANCE = (
     'SPCControls为维护服务，当前部署未提供可按名称列举的持久控制配置。'
-    '请使用get_spc_native_readiness核对明确SPC图的原生依赖，'
-    '或使用spc_chart读取图定义；控制限及引擎结果仍须独立核实。'
+    + CONTROL_NOTE + ' 请使用get_spc_native_readiness核对图依赖，或使用spc_chart读取图定义。'
 )
 NCR_COLUMNS='NonconformanceReportId,NonconformanceReportName,ContainerId,NCRStatus,ChangeCount,NCRComment,NCRFailureTypeId,NCRCauseCodeId,NCRResolutionCodeId,CreationDateGMT,CloseDateGMT,EscalatedEventId'
 CAPA_COLUMNS='CAPAId,CAPAName,Category,Status,ChangeCount,IsFrozen,IsSubmitted,OrganizationId,BriefDescription,Description,ClassificationId,SubClassificationId,PriorityLevelId,SystemicIssue,OccurrenceDateGMT,CloseDateGMT,CloseDescription,QualityResolutionCodeId,ProcessModelId'
@@ -214,8 +214,9 @@ async def list_quality_references(kind:ReferenceKind,name_contains:str='',offset
 
 
 @mcp.tool
-async def get_quality_reference_details(kind:ReferenceKind,name:str='',revision:str='',instance_id:str|None=None,use_ror:bool=False)->str:
-    """只读质量配置详情。抽检计划/测试需明确版本、ID或显式ROR；展开SamplingPlanDetails/SampleDataPoints。自动冻结展开容器/批列表。SPC为配置读取，不提供控制图计算或自动放行。"""
+async def get_quality_reference_details(kind:ReferenceKind,name:str='',revision:str='',instance_id:str|None=None,
+                                       use_ror:bool=False,include_details:bool=False)->str:
+    """只读质量配置详情。抽检计划/测试需明确版本、ID或显式ROR。spc_chart 可用 include_details 展开图参数、查询参数、可视参数和自定义列。"""
     try:
         entity,revisioned,expand=REFERENCES[kind];ctx=ReadContext(4)
         if kind == 'spc_control':
@@ -228,7 +229,12 @@ async def get_quality_reference_details(kind:ReferenceKind,name:str='',revision:
             ref={'InstanceID':instance_id} if instance_id else {'Name':text(name)}
             if name:ref['Name']=text(name)
         root=await ctx.resolve(entity,ref,revisioned)
-        if expand:
+        if kind == 'spc_chart' and include_details:
+            from tools.catalog_modeling import _expand_catalog_details
+            from tools.spc_modeling import COLLECTIONS
+            root = await _expand_catalog_details(ctx, entity, root, tuple(COLLECTIONS[entity].values()))
+            complete = not _has_next_link(root)
+        elif expand:
             expanded=await ctx.get(entity,root['InstanceID'],{'$expand':expand})
             if expanded.get('InstanceID')!=root['InstanceID']:raise ValueError('展开配置身份不符。')
             for field in expand.split(','):

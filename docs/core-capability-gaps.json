@@ -5,6 +5,21 @@
   "recently_reviewed_gap_ids": ["G03", "G04", "G05", "G08", "G09", "G11", "G12", "G13", "G15", "G16", "G18", "G20", "G22"],
   "modeling_overview": [
     {
+      "title": "原生 SPC 图定义",
+      "groups": ["material", "quality"],
+      "entities": ["SPCChartDefs"],
+      "detail_tool": "get_quality_reference_details",
+      "summary": "图定义使用现有质量参考工具查询，目录工具维护图及四类参数明细。隔离测试图仍使用专用入口。",
+      "limitation": "正式配置写入待现场验收，控制限实际采用情况由原生引擎结果核实。"
+    },
+    {
+      "title": "原生 SPC 图类型、规则、查询与连接",
+      "groups": ["material", "quality"],
+      "entities": ["SPCChartTypes", "SPCRules", "SPCQueries", "SPCConnections"],
+      "summary": "目录工具查询和维护图类型参数、规则违例成员、查询参数和计算连接。连接口令使用服务端别名。",
+      "limitation": "连接目录现场为空，正式写入及引擎运行待验收。SPCControls 列表和计数返回 MES 2424886，写入契约未核实图绑定或控制限生效语义。"
+    },
+    {
       "title": "变更管理与变更包配置",
       "groups": ["material", "workflow"],
       "entities": ["ChangeMgtApplications", "ChangeMgtSpecs", "ChangeMgtWorkflows", "CollaboratorTemplates", "PackageCreationTemplates", "PackageTypes", "ChangePackagePriorities", "ChangePackageReasons", "ChangeStatusReasons"],
