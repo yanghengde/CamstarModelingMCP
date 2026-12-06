@@ -69,10 +69,26 @@ FIELD_VALIDATED_CAPABILITIES = (
         'prepare_sampling_lot_scrap', 'execute_quality_transaction',
     ), '两成员现场样本经整批报废后归零关闭，保留成员归属与批级任务，并核对了原生批及成员历史。',
        '工具适用于 1–20 个符合条件的基础成员。复杂签名、全检组合和其他故障下的整批回滚仍需单独验证。'),
+    ('G04', '模式2首次完整投料', (
+        'prepare_bulk_component_issue', 'issue_components', 'reconcile_component_issue',
+    ), '单来源批量投料已实际提交并核对来源扣减、目标发料和原生历史。',
+       '部分量、补投和替代料等后续扩展单独验收。'),
+    ('G09', '父子层级与跟踪载具数量损失', (
+        'prepare_related_container_quantity_loss', 'reconcile_quality_execution',
+    ), '六笔现场事务覆盖子容器部分或全量损失、父子树全量级联及跟踪载具处理。',
+       '无载具层级叶容器的双单位部分扣量已接入，仍待现场写入验收。'),
+    ('G11', '计数检验扣量与累计', (
+        'prepare_container_inspection', 'execute_quality_transaction',
+    ), '五笔现场事务覆盖首次和续检扣量、多组不良、多原因及扣至零。',
+       '全检转换、测量组合和关联事件创建仍待现场验收。'),
+    ('G12', 'MES 原始趋势与本地 I-MR', (
+        'get_spc_parameter_trend', 'analyze_spc_history',
+    ), '使用真实 MES 历史验证了参数趋势和本地 I-MR，从问答到页面出图。',
+       '原生 SPC 引擎、实际控制限和自动处置仍待联调。'),
 )
 
 
-PARTIAL_CAPABILITIES = (
+EXTENDED_CAPABILITIES = (
     ('G03', '容器关闭与非标准移站', ('prepare_production_station_transition', 'execute_production_station_transition')),
     ('G04', '物料投料模式', ('prepare_component_issue',)),
     ('G05', '退料、替换与分配', ('prepare_component_correction', 'prepare_bulk_component_issue')),
@@ -97,6 +113,7 @@ def needs_capability_refresh(messages):
     intent = re.search(r'你(?:目前|现在|当前)?(?:具备|有|支持|能做).{0,15}(?:能力|功能|什么|哪些)|'
                        r'(?:能力|功能)(?:目录|清单|列表|介绍)|(?:介绍|列出|更新|刷新).{0,12}能力|'
                        r'哪些能力.{0,10}(?:未完成|没完成|待验收|未接入|没封装|没有封装)|'
+                       r'能力.{0,10}(?:写部分|标为部分|标成部分)|'
                        r'(?:已经?|现场|通过).{0,8}验收.{0,6}(?:能力|范围)|'
                        r'(?:支持|查看).{0,6}哪些(?:业务|操作|能力|功能)|'
                        r'what can you do|your capabilities', text, re.I)
@@ -130,6 +147,7 @@ def capability_context(raw):
     projected = _discovery_view({'role': 'tool', 'name': 'get_capabilities', 'content': raw})['content']
     return ('以下是应用在本轮推理前实际读取的能力目录证据，仅用于回答本次能力问题。'
             '本轮已经刷新目录，无需重复读取；若包含error或不可用说明，必须说明无法完整核实，不能沿用旧答案。'
+            '按 status_label 和具体场景陈述已接入与已验收范围；status 是整项记录的分类。'
             '不显示处理时长或历史核查日期；不把工具注册等同现场验收。\n' + projected)
 
 
@@ -143,7 +161,7 @@ def render_capability_overview(message, raw):
     if re.search(r'详细|参数|schema|对比|比较|为什么|如何|接口|原理|只|仅|特别|重点|针对|关于|方面|'
                  r'质量|工单|产品|资源|采集|物料|设备|容器|工艺|路线|审批|检验|生产|BOM|SPC|'
                  r'SQL|JSON|英文|English|格式|不要|修改|修复|代码|开发|文件|调整|设置|'
-                 r'尚不支持|不支持哪些|尚未完成|没完成|未完成|现场验收|已验收|待验收|缺口|未接入|没封装|没有封装|具体限制', message, re.I):
+                 r'尚不支持|不支持哪些|尚未完成|没完成|未完成|现场验收|已验收|待验收|缺口|未接入|没封装|没有封装|具体限制|写部分|标为部分|标成部分', message, re.I):
         return None
     try:
         data = json.loads(raw)
@@ -177,7 +195,7 @@ def render_capability_overview(message, raw):
             for item in modeling:
                 lines.append('- **' + cell(item['title']) + '**。' + cell(item['summary']))
             lines += ['', '</details>']
-        validated = {item['id'] for item in gaps['items'] if item.get('status') == 'implemented'}
+        validated = {item['id'] for item in gaps['items'] if item.get('status') in ('implemented', 'partial')}
         validated_rows = [f'| {cell(title)} | {cell(scope)} | {cell(boundary)} |'
                           for key, title, tools, scope, boundary in FIELD_VALIDATED_CAPABILITIES
                           if key in validated and available.issuperset(tools)]
@@ -185,16 +203,16 @@ def render_capability_overview(message, raw):
             lines += ['', '<details><summary>查看已通过现场验收的范围</summary>', '',
                       '| 能力 | 已验收范围 | 适用边界 |', '|---|---|---|', *validated_rows,
                       '', '</details>']
-        partial = {item['id']: item for item in gaps['items']
-                   if item.get('status') in ('partial', 'validation_pending')}
-        partial_rows = []
-        for key, title, tools in PARTIAL_CAPABILITIES:
-            item = partial.get(key)
+        extended = {item['id']: item for item in gaps['items']
+                    if item.get('status') in ('partial', 'validation_pending')}
+        extended_rows = []
+        for key, title, tools in EXTENDED_CAPABILITIES:
+            item = extended.get(key)
             if item and available.issuperset(tools):
-                partial_rows.append(f"| {cell(title)} | {cell(item['current'])} | {cell(item['missing'])} |")
-        if partial_rows:
-            lines += ['', '<details><summary>查看部分支持的能力</summary>', '',
-                      '| 能力 | 当前可做 | 主要缺口 |', '|---|---|---|', *partial_rows, '', '</details>']
+                extended_rows.append(f"| {cell(title)} | {cell(item['current'])} | {cell(item['missing'])} |")
+        if extended_rows:
+            lines += ['', '<details><summary>查看已接入能力及后续验证</summary>', '',
+                      '| 能力 | 当前可做 | 后续验证与边界 |', '|---|---|---|', *extended_rows, '', '</details>']
         lines += ['', '能否提交取决于 MES 权限、现场配置和对象状态。预览后可根据提示核对条件及提交结果。']
         return '\n'.join(lines)
     except (ValueError, TypeError, KeyError, AttributeError):

@@ -14,15 +14,16 @@ def capability_gap_summary(group=None, freshness=None, registered=None):
     """Read the reviewed snapshot, never infer support from a Swagger name."""
     try:
         data = json.loads(CAPABILITY_GAP_FILE.read_text(encoding='utf-8'))
-        labels = {'not_integrated': '未接入', 'partial': '部分支持', 'blocked': '执行门禁关闭',
-                  'contract_unconfirmed': '业务契约待确认', 'validation_pending': '验收与自动核对待补',
+        labels = {'not_integrated': '未接入', 'partial': '已接入，具体范围见说明', 'blocked': '执行门禁关闭',
+                  'contract_unconfirmed': '业务契约待确认', 'validation_pending': '已接入，现场验收待补',
                   'implemented': '已实现并完成限定范围验收'}
         gaps = [g for g in data['gaps'] if group is None or group in g['groups']]
         changed = set((freshness or {}).get('changed_source_files', []))
         def entry(g):
             item = {**{k: g[k] for k in ('id', 'title', 'groups', 'status', 'priority', 'current', 'missing')},
-                    'status_label': ('受限封装，现场写入待验收' if g.get('field_validation_pending')
-                                     else labels[g['status']]), 'swagger_contracts': g['contracts']}
+                    'status_label': g.get('status_label') or (
+                        '已接入，现场写入待验收' if g.get('field_validation_pending') else labels[g['status']]
+                    ), 'swagger_contracts': g['contracts']}
             if changed.intersection(g['code']):
                 item.update(status='validation_pending', status_label='实现变更待加载与复核',
                             current='相关实现已修改，当前进程尚未重新加载；可调用范围以运行工具目录为准。')

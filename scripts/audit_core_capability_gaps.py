@@ -32,18 +32,18 @@ def render_review_summary(report):
 
 
 def render_gap_table(report):
-    labels = {'not_integrated': '未接入', 'partial': '部分支持', 'blocked': '执行门禁关闭',
-              'contract_unconfirmed': '业务契约待确认', 'validation_pending': '验收与自动核对待补',
+    labels = {'not_integrated': '未接入', 'partial': '已接入，具体范围见说明', 'blocked': '执行门禁关闭',
+              'contract_unconfirmed': '业务契约待确认', 'validation_pending': '已接入，现场验收待补',
               'implemented': '已实现并限定验收'}
     gaps = report['gaps']
-    accepted = sum(g['status'] == 'implemented' for g in gaps)
     lines = ['## 当前缺口总表', '',
-             f'核心清单共 {len(gaps)} 项，{accepted} 项已完成限定范围验收，'
-             f'{len(gaps) - accepted} 项仍有限制、缺口或待验收。已验收项的适用边界也保留在表中。', '',
+             f'共 {len(gaps)} 项核心能力。每行标明已验收或已接入的场景，后续扩展和待验收项列在最后一栏。', '',
              '| 编号 | 核心能力 | 状态 | 优先级 | 已有能力 | 尚缺范围 |',
              '|---|---|---|---|---|---|']
     for g in gaps:
-        label = '受限封装，现场写入待验收' if g.get('field_validation_pending') else labels[g['status']]
+        label = g.get('status_label') or (
+            '已接入，现场写入待验收' if g.get('field_validation_pending') else labels[g['status']]
+        )
         lines.append('| ' + ' | '.join([g['id'], g['title'], label, g['priority'], g['current'], g['missing']]) + ' |')
     return lines
 

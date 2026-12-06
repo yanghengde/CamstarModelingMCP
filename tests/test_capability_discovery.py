@@ -35,7 +35,10 @@ def test_core_gap_snapshot_is_scoped_and_not_a_live_health_claim():
     overview = json.loads(asyncio.run(get_capabilities()))['capability_gaps']
     assert 'checked_at' not in overview and overview['live_health_check'] is False
     items = {g['id']: g for g in overview['items']}
-    assert items['G09']['status'] == 'partial'  # Restricted Container loss is implemented.
+    assert items['G09']['status'] == 'partial'  # The full extension still has gaps.
+    assert items['G09']['status_label'] == '父子层级与跟踪载具场景已现场验收'
+    assert '已现场验收' in items['G04']['status_label'] and '已现场验收' in items['G11']['status_label']
+    assert '部分支持' not in {item['status_label'] for item in items.values()}
     assert items['G10']['status'] == 'implemented' and '2026-11-09' in items['G10']['current']
     assert items['G20']['status'] == 'partial' and 'UOM已有' in items['G20']['current']
     assert items['G01']['status'] == 'contract_unconfirmed'  # Never invent a release transaction.

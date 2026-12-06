@@ -16,6 +16,7 @@ def test_each_new_capability_question_requires_discovery_but_not_old_tool_result
            {'role': 'assistant', 'content': 'old answer'}]
     current = old + [{'role': 'user', 'content': '你目前具备哪些能力？'}]
     assert needs_capability_refresh(current)
+    assert needs_capability_refresh(old + [{'role': 'user', 'content': '很多已经完成的，你为什么在能力里写部分呀'}])
     assert not needs_capability_refresh(current + [{'role': 'tool', 'name': 'get_capabilities', 'content': '{}'}])
     assert not needs_capability_refresh([{'role': 'user', 'content': '查询工单开工日期'}])
     tool = AsyncMock(return_value='{"source":"live registry"}')

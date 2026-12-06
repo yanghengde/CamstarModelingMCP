@@ -28,17 +28,20 @@ def test_welcome_capabilities_button_shows_business_overview():
     assert '查询工单进度' in reply and '查看可维护的配置' in reply and '维修工单建模' in reply
     acceptance = reply.split('<summary>查看已通过现场验收的范围</summary>', 1)[1].split('</details>', 1)[0]
     assert '| 能力 | 已验收范围 | 适用边界 |' in acceptance
-    for title in ('吞吐量与整单报工', 'BOM 维护', '设备主数据与资源生产事务', '多成员抽样批报废'):
+    for title in ('吞吐量与整单报工', 'BOM 维护', '设备主数据与资源生产事务', '多成员抽样批报废',
+                  '模式2首次完整投料', '父子层级与跟踪载具数量损失', '计数检验扣量与累计',
+                  'MES 原始趋势与本地 I-MR'):
         assert f'| {title} |' in acceptance
     assert '两成员现场样本' in acceptance and '1–20 个符合条件的基础成员' in acceptance
     assert '资源 BOM、幻影 BOM、整份删除和替代料表写入已接入，待现场验收' in acceptance
-    partial = reply.split('<summary>查看部分支持的能力</summary>', 1)[1].split('</details>', 1)[0]
-    assert '| 能力 | 当前可做 | 主要缺口 |' in partial
-    assert [line.split('|')[1].strip() for line in partial.splitlines()[4:] if line.startswith('|')] == [
-        title for _, title, _ in capabilities.PARTIAL_CAPABILITIES
+    extended = reply.split('<summary>查看已接入能力及后续验证</summary>', 1)[1].split('</details>', 1)[0]
+    assert '| 能力 | 当前可做 | 后续验证与边界 |' in extended
+    assert [line.split('|')[1].strip() for line in extended.splitlines()[4:] if line.startswith('|')] == [
+        title for _, title, _ in capabilities.EXTENDED_CAPABILITIES
     ]
     for text in ('全退后补投', '逐目标核对历史', '批量转派', 'SHA256', '16类直接引用'):
-        assert text in partial
+        assert text in extended
+    assert '部分支持' not in reply
     assert 'MES 权限、现场配置和对象状态' in reply
     assert all(text not in reply for text in (
         '优先级', '尚缺范围', '当前进程注册', '最近复核', '2424886', '13369354', 'JobControls', 'P1', 'P2',
