@@ -40,7 +40,7 @@ def test_factory_modeling_registry_and_agent_routing():
 
 
 def test_resource_group_contract_count_and_selection(monkeypatch):
-    http = AsyncMock(side_effect=['3', '{"value":["R1"]}'])
+    http = AsyncMock(side_effect=['3', '{"value":["R1"]}', '{"value":["R2"]}'])
     monkeypatch.setattr(fm, 'request', http)
     contract = run(fm.get_factory_modeling_contract('ResourceGroups'))
     assert contract['source'] == 'bundled' and 'entries' in contract['schema']['properties']
@@ -52,6 +52,33 @@ def test_resource_group_contract_count_and_selection(monkeypatch):
     assert http.call_args.args == ('POST', '/api/ResourceGroups/RequestSelectionValues')
     assert http.call_args.kwargs['body'] == {'name': 'G1'}
     assert http.call_args.kwargs['params'] == {'selectionValuesExpression': 'Entries'}
+    assert run(fm.request_factory_modeling_selection_values('ResourceGroups', 'Entries')) == {'value': ['R2']}
+    assert http.call_args.args == ('POST', '/api/ResourceGroups/RequestSelectionValues')
+    assert http.call_args.kwargs['body'] == {}
+    assert http.call_args.kwargs['params'] == {'selectionValuesExpression': 'Entries'}
+
+
+def test_res_status_groups_included_in_factory_modeling(monkeypatch):
+    swagger_stub = {
+        'paths': {
+            '/api/ResStatusCodeGroups/$count': {'get': {'responses': {'200': {'description': 'ok'}}}},
+            '/api/ResStatusReasonGroups/$count': {'get': {'responses': {'200': {'description': 'ok'}}}},
+        },
+        'components': {'schemas': {}},
+    }
+    http = AsyncMock(side_effect=[
+        json.dumps(swagger_stub), '2',
+        json.dumps(swagger_stub), '4',
+    ])
+    monkeypatch.setattr(fm, 'request', http)
+    assert run(fm.count_factory_modeling_objects('ResStatusCodeGroups')) == 2
+    assert run(fm.count_factory_modeling_objects('ResStatusReasonGroups')) == 4
+    assert [call.args for call in http.call_args_list] == [
+        ('GET', '/swagger/ResStatusCodeGroups/swagger.json'),
+        ('GET', '/api/ResStatusCodeGroups/$count'),
+        ('GET', '/swagger/ResStatusReasonGroups/swagger.json'),
+        ('GET', '/api/ResStatusReasonGroups/$count'),
+    ]
 
 
 def test_resource_group_write_and_verify(monkeypatch):

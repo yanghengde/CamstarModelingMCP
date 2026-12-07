@@ -42,15 +42,16 @@
 | 培训与状态字典 | 目录工具维护培训记录状态、订单状态及工单任务状态，可配置培训权限及任务完成、失败标志 | 字典写入待现场验收。实际培训记录与日期委托继续按原入口查询，写入事件契约可通过目录工具核对 |
 | 查询、追溯与报表配置 | 目录工具维护 `UserQueries`、`UserQueryGroups`、`OnlineQuerySetups`、`WhereUsedConfigs`、`HistoryViews`、`ReportTemplates`、`ReportMappingConfigs`。报表模板支持升版和设为当前版本 | 已保存的 User Query 通过 `execute_user_query` 执行。配置写入待现场验收。报表模板维护文件元数据，报表映射使用现场字符串字段 |
 | 现场及合规配置 | 目录工具维护物理位置、站点、班组、终端、通知目标、邮件通知、监管机构、法规报告类型和主数据目录 | 站点口令使用服务端别名。可展开终端界面配置、法规报告映射和主数据目录明细。配置写入待现场验收 |
-| 工厂建模 | 查询工厂、企业、工作中心、组织、物理位置、制造日历、班次、资源组、资源类型、资源族、资源状态模型、状态码、状态原因和资源布局。通过 `get_factory_modeling_contract` 查看当前部署支持的增删改、计数和选择值契约 | 资源组使用仓库内的 Swagger。其余实体的计数、选择值及维护依赖部署 Swagger。修改和删除使用实际 InstanceID 及当前名称，提交后回读核实。现场验收待完成 |
+| 工厂建模 | 查询和维护工厂、企业、工作中心、组织、物理位置、制造日历、班次、资源组、资源类型、资源族、资源状态模型、状态码及状态码组、状态原因及状态原因组和资源布局。通过 `get_factory_modeling_contract` 查看当前部署支持的增删改、计数和选择值契约 | 资源组使用仓库内的 Swagger。其余实体的计数、选择值及维护依赖部署 Swagger；选择值查询未传表单上下文且契约声明请求体时默认发送空对象。修改和删除使用实际 InstanceID 及当前名称，提交后回读核实。现场验收待完成 |
+| 工厂层级 | 通过 `list_factory_hierarchy` 查询原生工厂层级树（Enterprise → Factory → Area → Cell → Equipment）；通过 `create_factory_hierarchy_node` 和 `update_factory_hierarchy_node` 创建或调整层级节点与设备归属 | Area(1) 直接挂在 Factory 下且不能指定上级节点；Cell(2) 挂 Area(1)、Equipment(3) 挂 Cell(2)，写入时校验上级层级及所属工厂一致性并显式置 `factory=null`。修改使用实际 InstanceID 及当前名称并回读核实，现场验收待完成 |
 | BOM 维护与产品绑定 | 创建 BOM，修改基本信息，增删改和重命名明细，显式复制升版，固定版本关联、换绑或解绑产品。可准备整份删除、设置 BOM 类型和固定版本幻影 BOM 引用 | 标准 BOM 的原有维护流程已完成限定现场验收。新增删除、幻影引用、ERP BOM 和资源 BOM 的实际写入待现场验收 |
 | 产品与物料目录 | 按实体查询和维护产品族、零件、零件族、资源物料、ERP BOM、资源 BOM、BOM 类型和替代原因。按部署 Swagger 选择原生维护服务 | 原生事件须使用现场定义的事件名和参数。产品和特殊 BOM 的版本创建使用明确提交的配置 |
 | 用料需求与投料 | 查询产品/BOM 需求及历史。模式2单来源首次完整投料已完成现场验收。已接入模式1–5投料及补投、按凭证退换料，以及模式2一源向多目标分配和逐目标核对 | 扩展写入待验收。来源模式双单位和双单位部分量未开放；分配限首次完整需求 |
-| 设备主数据与生产事务 | 创建设备及更新主数据，启停明确的维护要求，记录状态、吞吐及普通采集。可准备简单保养完成和独立设备维修开单、派工、计时、完工 | 五项设备核心能力已完成限定现场验收。分组采集、带附加要求的保养及复杂维修仍受限。维修和保养完成的写入待验收 |
+| 设备主数据与生产事务 | 创建设备及更新主数据（含 `factory_level`、`factory_level_index`、`parent_resource` 层级字段），启停明确的维护要求，记录状态、吞吐及普通采集。可准备简单保养完成和独立设备维修开单、派工、计时、完工 | 五项设备核心能力已完成限定现场验收。分组采集、带附加要求的保养及复杂维修仍受限。层级字段、维修和保养完成的写入待验收 |
 | 数据采集配置与执行 | 维护普通/分组采集定义、点、类型、单位、限值和采样数；升版/删除定义，绑定或解绑指定 Spec；校验普通值和分组样本、提交单次计划并核对历史 | 采集配置维护及完整提交链仍有非空现场验收待补；生产人工工时落账有独立验收，不能据此推断全部采集类型已验收 |
 | 作业文档 | 查询 Spec 关联文档和文档集，维护文档主数据，上传、下载及核验文件。容器附件支持固定版本挂接和移除计划 | 当前 MES 上传返回 HTTP 400，服务端原因待查。附件挂接和移除待非空现场验收 |
 
-主要能力入口：`get_product_process`、`get_workflow_structure`、`preview_workflow_import`、`prepare_bom_change`、`prepare_component_issue`、`prepare_resource_setup`、`prepare_data_collection_definition`。详见[建模工具台](docs/modeling-workbench.md)、[BOM 维护](docs/bom-maintenance.md)、[设备维护](docs/resource-maintenance.md)、[采集工具链](docs/collection-workflow-tools.md)。
+主要能力入口：`get_product_process`、`get_workflow_structure`、`preview_workflow_import`、`prepare_bom_change`、`prepare_component_issue`、`list_factory_hierarchy`、`prepare_resource_setup`、`prepare_data_collection_definition`。详见[建模工具台](docs/modeling-workbench.md)、[BOM 维护](docs/bom-maintenance.md)、[设备维护](docs/resource-maintenance.md)、[采集工具链](docs/collection-workflow-tools.md)。
 
 ### 质量、抽样检验与 SPC
 
@@ -163,9 +164,10 @@ Copy-Item .env.example .env
 至少填写：
 
 ```dotenv
-CAMSTAR_BASE_URL=https://your-camstar-host/Modeling
-CAMSTAR_SHOPFLOOR_BASE_URL=https://your-camstar-host/Shopfloor
-CAMSTAR_QUERY_BASE_URL=https://your-camstar-host/Query
+CAMSTAR_SERVER_ORIGIN=https://your-camstar-host
+CAMSTAR_BASE_URL=${CAMSTAR_SERVER_ORIGIN}/Modeling
+CAMSTAR_SHOPFLOOR_BASE_URL=${CAMSTAR_SERVER_ORIGIN}/Shopfloor
+CAMSTAR_QUERY_BASE_URL=${CAMSTAR_SERVER_ORIGIN}/Query
 CAMSTAR_USERNAME=your-username
 CAMSTAR_PASSWORD=your-password
 
@@ -177,7 +179,7 @@ AGENT_ENGINE=langgraph
 ENABLE_MCP_HTTP=False
 ```
 
-未设置 Shopfloor/Query 地址时，程序会从 Modeling 地址推导同级服务路径。模型服务通过 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY` 配置，实际工具调用及流式协议兼容性需在所选服务上验证。
+也可直接填写各服务完整地址；未设置 Shopfloor/Query 地址时，程序仍会从 Modeling 地址推导同级服务路径。模型服务通过 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY` 配置，实际工具调用及流式协议兼容性需在所选服务上验证。
 
 ### 3. 启动 Web 服务
 
@@ -318,3 +320,11 @@ Web 会话按 `username` 组织，当前没有独立登录认证体系；外部 
 | 查看发布核对与质量验收入口 | [发布验收记录](docs/c8-release-acceptance.md)、[质量完成清单](docs/quality-completion-plan.md) |
 | 查看真实模型多轮评测 | [多轮调用评测](docs/multiturn-evaluation/README.md) |
 | 了解早期设计与执行流程 | [初版设计](docs/DESIGN.md)、[MCP 执行流程](docs/mcp_execution_flow.md)；历史文档中的版本、数量和状态需与当前源码及专题更新核对 |
+
+## 许可证与免责声明
+
+本项目基于 [MIT License](LICENSE) 开源。
+
+- **按“现状”提供（AS IS）**：本软件不提供任何明示或暗示的担保（包括但不限于适销性、特定用途适用性及不侵权担保）。在任何情况下，作者或版权持有人均不对因使用本软件或与本软件相关的任何直接、间接、偶然或衍生损失承担责任。
+- **生产环境风险提示**：本项目包含面向 MES 的建模及生产/质量写操作，且依赖大模型进行工具编排。任何在测试或生产环境中的部署、授权、参数核对、电子签名与业务验收均由使用方自行评估并承担全部责任，请勿在未经充分验证的生产环境直接启用自动化写操作。
+- **商标声明**：Siemens、Opcenter、Camstar 等名称及商标归其各自权利人所有。本项目为独立开源工具，与 Siemens Digital Industries Software 无任何官方关联、授权或背书关系。

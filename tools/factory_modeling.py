@@ -16,7 +16,8 @@ from tools.resources import _list_configuration, reference
 FactoryEntity = Literal[
     'Enterprises', 'Factories', 'WorkCenters', 'Organizations', 'PhysicalLocations',
     'MfgCalendars', 'Shifts', 'ResourceGroups', 'ResourceTypes', 'ResourceFamilies',
-    'ResourceStatusModels', 'ResourceStatusCodes', 'ResourceStatusReasons', 'ResourceLayouts',
+    'ResourceStatusModels', 'ResourceStatusCodes', 'ResStatusCodeGroups',
+    'ResourceStatusReasons', 'ResStatusReasonGroups', 'ResourceLayouts',
 ]
 FactoryHierarchyLevel = Literal['Area', 'Cell', 'Equipment']
 FACTORY_LEVEL_MAP = {'Area': 1, 'Cell': 2, 'Equipment': 3}
@@ -158,10 +159,15 @@ async def count_factory_modeling_objects(entity: FactoryEntity) -> str:
 async def request_factory_modeling_selection_values(
     entity: FactoryEntity, selection_values_expression: str | None = None, fields: dict | None = None,
 ) -> str:
-    """查询 Modeling 原生选择值。fields 为可选表单上下文，按该实体的选择值契约校验。"""
+    """查询 Modeling 原生选择值。fields 为可选表单上下文；未传且契约声明请求体时默认发送 {}，按该实体的选择值契约校验。"""
     try:
         method, path, endpoint, schemas, _ = await _contract(entity, 'selection_values')
-        body = _payload(entity, fields, endpoint, schemas) if fields is not None else None
+        if fields is not None:
+            body = _payload(entity, fields, endpoint, schemas)
+        elif 'requestBody' in endpoint:
+            body = {}
+        else:
+            body = None
         params = None
         if selection_values_expression is not None:
             if not any(p.get('in') == 'query' and p.get('name') == 'selectionValuesExpression'
